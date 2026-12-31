@@ -1,0 +1,46 @@
+source: /mnt/run/tigerbeetle at aea893f0298328321d57015d84717082358c2d2d
+work directory: /mnt/run/tmp/crd60/final2
+affected build: src/vopr.zig after main() is identical to the original: True
+built 3 binaries in 0s
+
+[ok] corrupt: affected      seed=23469  exit=134    95s  aborted (SIGABRT): panic: reached unreachable code
+       | schedule: tick=24795 replica 2 is partitioned away at op=113; primary=1 backup=0
+       | schedule: tick=26141 op=118 is committed by the primary; one reply is outstanding
+       | schedule: tick=26141 crash replica 0
+       | schedule: tick=27090 restart replica 0
+       | schedule: tick=27091 replica 0 is up again: op=116 is unreadable, op=118 is intact; the last reply is in flight
+       | schedule: tick=27091 crash replica 1
+       | schedule: tick=27091 from here on nothing is controlled
+       | liveness mode ends: core=111101 reformatted replicas=0
+       | liveness mode ends: replica=0 status=view_change view=19659 log_view=13 op=118 commit_max=114; op=116: header unknown, slot faulty
+       | liveness mode ends: replica=1 down
+       | liveness mode ends: replica=2 status=view_change view=19659 log_view=13 op=113 commit_max=113; op=116: header unknown, slot not faulty
+[ok] corrupt: fixed         seed=23469  exit=0      96s  no liveness, op=116 is not available in core; PASSED (10027113 ticks)
+[ok] corrupt: location      seed=23469  exit=134    18s  vopr.zig:1102:28 in core_missing_prepare <- vopr.zig:879:54 in cluster_recoverable <- vopr.zig:355:50 in main
+[ok] torn: affected         seed=693    exit=134    10s  aborted (SIGABRT): panic: reached unreachable code
+       | schedule: tick=1606 replica 2 is partitioned away at op=2; primary=1 backup=0
+       | schedule: tick=1949 replica 0: op=5 is still being written, op=6 is durable; commit_max=4
+       | schedule: tick=1949 crash replica 0
+       | schedule: tick=2284 restart replica 0
+       | schedule: tick=2285 replica 0 is up again: op=5 is unreadable, op=6 is intact
+       | schedule: tick=2285 crash replica 1
+       | schedule: tick=2606 restart replica 1
+       | schedule: tick=2607 replica 1 is up again: status=recovering_head
+       | schedule: tick=2607 from here on nothing is controlled
+       | liveness mode ends: core=1111 reformatted replicas=0
+       | liveness mode ends: replica=0 status=view_change view=1984 log_view=1 op=7 commit_max=4; op=5: header unknown, slot faulty
+       | liveness mode ends: replica=1 status=recovering_head view=1 log_view=1 op=6 commit_max=2; op=5: header known, slot not faulty
+       | liveness mode ends: replica=2 status=view_change view=1984 log_view=1 op=2 commit_max=0; op=5: header unknown, slot not faulty
+[ok] torn: fixed            seed=693    exit=0      10s  no liveness, op=5 is not available in core; PASSED (1021874 ticks)
+[ok] torn: location         seed=693    exit=134    12s  vopr.zig:1102:28 in core_missing_prepare <- vopr.zig:879:54 in cluster_recoverable <- vopr.zig:355:50 in main
+[ok] torn: affected         seed=707    exit=134     8s  aborted (SIGABRT): panic: reached unreachable code
+[ok] torn: fixed            seed=707    exit=0       8s  no liveness, op=12 is not available in core; PASSED (1022757 ticks)
+[ok] torn: location         seed=707    exit=134    10s  vopr.zig:1102:28 in core_missing_prepare <- vopr.zig:879:54 in cluster_recoverable <- vopr.zig:355:50 in main
+[ok] torn: affected         seed=1144   exit=134    14s  aborted (SIGABRT): panic: reached unreachable code
+[ok] torn: fixed            seed=1144   exit=0      14s  no liveness, op=12 is not available in core; PASSED (1029542 ticks)
+[ok] torn: location         seed=1144   exit=134    15s  vopr.zig:1102:28 in core_missing_prepare <- vopr.zig:879:54 in cluster_recoverable <- vopr.zig:355:50 in main
+[ok] control: no schedule   seed=23469  exit=0       4s  PASSED (23988 ticks)
+[ok] control: header known  seed=1911   exit=0      23s  no liveness, op=14 is not available in core; PASSED (1024048 ticks)
+[ok] control: op committed  seed=24702  exit=0      24s  no liveness, op=125 is not available in core; PASSED (1017098 ticks)
+
+RESULT: REPRODUCED: the diagnosis aborts at src/vopr.zig:1102; with the fix it reports the lost op

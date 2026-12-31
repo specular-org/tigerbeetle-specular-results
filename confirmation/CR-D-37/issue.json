@@ -1,0 +1,98 @@
+{
+  "id": "CR-D-37",
+  "title": "After a network outage the primary can wait up to 10 s, instead of 250 ms, before resending the next lost prepare, and all clients wait with it",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "Timeout.reset() clears attempts and ticks but leaves after_dynamic at the interval set by the last exponential backoff. fired() compares against after_dynamic, so the prepare timeout runs for that whole interval again although the pipeline has made progress. start() restores the configured interval, reset() does not.",
+  "trigger": "Two or more prepares are in flight and get lost while the primary cannot reach a replication quorum for a few seconds. When the network recovers, the oldest prepare is resent and reaches its quorum, on_prepare_ok() calls prepare_timeout.reset(), and the next lost prepare is still pending.",
+  "consequence": "The next lost prepare is resent only after the old backed-off interval. No later request can commit before it, so no client gets a reply for that time: 0.6 to 8.8 s in the trials that triggered it, about 10 s at most, instead of 250 ms. It recovers by itself. No data is lost or wrong.",
+  "sites": [
+    "src/vsr.zig:Timeout.reset",
+    "src/vsr/replica.zig:on_prepare_ok"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Only prepare_timeout both backs off and is reset with reset(); the client's request_timeout backs off but is never reset with reset().",
+    "The network can lose prepares for some seconds: the message bus drops messages when a connection is down, terminated, or its send queue is full.",
+    "The outage leaves the primary without a replication quorum. Reproduced with 3 replicas and one down, and with every replica up in clusters of 2, 3 and 6 replicas. With every replica up in clusters of 3 and 6, a view change often replaces the primary first and its timer then no longer matters.",
+    "A backup's periodic repair (every 3.75 to 7.5 s) can end the wait earlier, but only if a newer prepare has revealed the gap.",
+    "If the timer has not learned the round trip (2-replica clusters), it assumes 300 ms, and every further lost prepare waits about 0.6 s.",
+    "Default configuration: prepare timeout 250 ms, tick 10 ms, backoff up to 10 s, pipeline of 8 prepares."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "pub const Timeout = struct {",
+      "end": "test \"exponential_backoff_with_jitter\" {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "                .prepare_timeout = Timeout{",
+      "end": "                .primary_abdicate_timeout = Timeout{"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_pong(self: *Replica, message: *const Message.Pong) void {",
+      "end": "        /// Pings are used by clients to learn about the current view."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_prepare_ok(self: *Replica, message: *Message.PrepareOk) void {",
+      "end": "        fn on_reply(self: *Replica, message: *Message.Reply) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_prepare_timeout(self: *Replica) void {",
+      "end": "        fn on_primary_abdicate_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn primary_pipeline_prepare(self: *Replica, request: Request) void {",
+      "end": "        fn pipeline_prepare_by_op_and_checksum("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn repair(self: *Replica) void {",
+      "end": "            // Request any missing or disconnected headers:"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/clock.zig",
+      "start": "pub fn round_trip_time_median_ns(self: *const Clock) ?u64 {",
+      "end": "pub fn tick(self: *Clock) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/config.zig",
+      "start": "    tick_ms: u63 = 10,",
+      "end": "    backoff_max: stdx.Duration = .ms(10000),"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-37/investigation.md",
+    "repro/test_bugCR-D-37_backed_off_prepare_timeout.py",
+    "confirmation/CR-D-37/healthy_cluster.py",
+    "confirmation/CR-D-37/silent_outage.py",
+    "confirmation/CR-D-37/logs/decisive-quiet.txt",
+    "confirmation/CR-D-37/logs/final-head-steady.txt",
+    "confirmation/CR-D-37/logs/final-head-busy.txt",
+    "confirmation/CR-D-37/logs/final-head-quiet.txt",
+    "confirmation/CR-D-37/logs/final-head-silent.txt",
+    "confirmation/CR-D-37/logs/final-head-sites2.txt",
+    "confirmation/CR-D-37/logs/final-head-sites3.txt",
+    "confirmation/CR-D-37/logs/final-head-sites6.txt",
+    "confirmation/CR-D-37/logs/final-fix-min-quiet.txt",
+    "confirmation/CR-D-37/logs/final-fix-base-quiet.txt",
+    "confirmation/CR-D-37/logs/unit-timer-test-only.txt",
+    "confirmation/CR-D-37/fix/fix-min.patch",
+    "confirmation/CR-D-37/fix/fix-base.patch"
+  ]
+}

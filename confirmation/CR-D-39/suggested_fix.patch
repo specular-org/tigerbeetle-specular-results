@@ -1,0 +1,24 @@
+diff --git a/src/vopr.zig b/src/vopr.zig
+index ab76b5510..5701b0854 100644
+--- a/src/vopr.zig
++++ b/src/vopr.zig
+@@ -1288,6 +1288,9 @@ pub const Simulator = struct {
+         assert(simulator.core.count() > 0);
+ 
+         for (simulator.cluster.state_checker.client_replies.values()) |reply| {
++            // Header-only replies live in the client sessions trailer, never in this zone.
++            if (reply.size == @sizeOf(vsr.Header)) continue;
++
+             const reply_in_core = reply_in_core: for (simulator.cluster.replicas) |replica| {
+                 if (simulator.cluster.replica_health[replica.replica] == .reformatting) continue;
+ 
+@@ -1295,7 +1298,8 @@ pub const Simulator = struct {
+                 const storage_replies = storage.client_replies();
+                 if (simulator.core.is_set(replica.replica) and !replica.standby()) {
+                     for (storage_replies, 0..) |storage_reply, reply_slot| {
+-                        if (storage_reply.header.checksum == reply.checksum and
++                        // Unlike the checksum, the context survives a view rewrite.
++                        if (storage_reply.header.context == reply.context and
+                             !storage.area_faulty(.{ .client_replies = .{ .slot = reply_slot } }))
+                         {
+                             break :reply_in_core true;

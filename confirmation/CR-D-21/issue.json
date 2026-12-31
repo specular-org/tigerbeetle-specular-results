@@ -1,0 +1,109 @@
+{
+  "id": "CR-D-21",
+  "title": "Failover after a primary crash can take over 10 s longer while an older, replaced primary keeps resending a prepare",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "on_prepare signals the failure detector for every prepare above the replica's newest op and compares the view of the message only afterwards. A prepare of an older view, which the replica then drops, therefore counts as a sign of life of the current primary. on_commit compares the view first.",
+  "trigger": "The primary A loses its links while it holds a prepare that no other replica has. The others elect B. A can send again but receives nothing, so it does not learn of the new view and keeps resending the prepare. B crashes within about a second of its election, before the new view has prepared a request.",
+  "consequence": "The backups take the resent prepares for signs of life of B and start the next view change late. Clients get no answer meanwhile: 16.4 s instead of 5.3 s in the slowest trial with real servers, up to 26.9 s more than the control in 400 seeds of the project's cluster simulator. The failover happens in the end and no data is affected. If the old prepares arrive in one burst instead, the backups can suspect a healthy B.",
+  "sites": [
+    "src/vsr/replica.zig:on_prepare"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "One-way partitions are part of the fault model (docs/internals/vsr.md, Start-View-Change; src/vsr/replica_test.zig tests send-only primaries).",
+    "The late failover needs messages from A to arrive while A receives none. One-way packet loss on direct TCP connections did not cause it (0 of 12 trials), because the acknowledgements are lost too. A relay that ends the TCP connections and forwards one direction does.",
+    "The new view has not prepared an op at the position of the old prepare. Otherwise the old prepare does not count.",
+    "Any ping, pong, exit_view or join_view of the newer view makes A step down and ends the resends.",
+    "Six replicas: with A deaf and B dead, the remaining four are exactly the view change quorum."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_prepare(self: *Replica, message: *Message.Prepare) void {",
+      "end": "                log.debug(\"{f}: on_prepare: ignoring (repair)\", .{self.log_prefix()});"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_commit(self: *Replica, message: *const Message.Commit) void {",
+      "end": "                self.heartbeat_timestamp = message.header.timestamp_monotonic;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn tick_normal_heartbeat_fault(self: *Replica) void {",
+      "end": "            assert(self.commit_fault.tardy(now) != .red);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "                .prepare_timeout = Timeout{",
+      "end": "                    .interval_max = .ms(2_000),"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_prepare_timeout(self: *Replica) void {",
+      "end": "        fn on_commit_message_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn replicate(self: *Replica, message: *Message.Prepare) void {",
+      "end": "        fn reset_quorum_messages("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn jump_view(self: *Replica, header: *const Header) void {",
+      "end": "        fn cache_prepare(self: *Replica, message: *Message.Prepare) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/fault_detector.zig"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "    pub fn backoff(self: *Timeout, prng: *stdx.PRNG) void {",
+      "end": "    pub fn set_rtt_ns(self: *Timeout, rtt_ns: u64) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "pub fn exponential_backoff_with_jitter(",
+      "end": "    assert(result <= max);"
+    },
+    {
+      "root": "source",
+      "path": "src/config.zig",
+      "start": "    tick_ms: u63 = 10,",
+      "end": "    backoff_max: stdx.Duration = .ms(10000),"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-21/investigation.md",
+    "repro/test_bugCR-D-21_stale_prepare_delays_failover.py",
+    "confirmation/CR-D-21/logs/level0/output.txt",
+    "confirmation/CR-D-21/logs/final-level0/output.txt",
+    "confirmation/CR-D-21/logs/level1/output.txt",
+    "confirmation/CR-D-21/logs/final-level1/output.txt",
+    "confirmation/CR-D-21/logs/hold-fixed/output.txt",
+    "confirmation/CR-D-21/logs/simulator/summary.txt",
+    "confirmation/CR-D-21/logs/simulator/affected.txt",
+    "confirmation/CR-D-21/logs/simulator/fixed.txt",
+    "confirmation/CR-D-21/patch/simulator_measurement.zig",
+    "confirmation/CR-D-21/patch/fix_and_test.diff",
+    "confirmation/CR-D-21/logs/regression/affected.txt",
+    "confirmation/CR-D-21/logs/regression/fixed.txt",
+    "confirmation/CR-D-21/plain_tcp_check.py",
+    "confirmation/CR-D-21/logs/plain-tcp.txt",
+    "confirmation/CR-D-21/logs/plain-tcp-oneway-affected.txt",
+    "confirmation/CR-D-21/logs/plain-tcp-heal-affected.txt",
+    "confirmation/CR-D-21/logs/plain-tcp-heal-fixed.txt",
+    "confirmation/CR-D-21/logs/pr-3471.txt"
+  ]
+}

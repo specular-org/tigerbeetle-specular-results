@@ -1,0 +1,23 @@
+diff --git a/src/message_bus.zig b/src/message_bus.zig
+index 7c9ceb0f9..b64c79934 100644
+--- a/src/message_bus.zig
++++ b/src/message_bus.zig
+@@ -336,10 +336,16 @@ pub fn MessageBusType(comptime IO: type) type {
+                 // The client connects to all replicas.
+                 .client => 0,
+             };
++            // `connect()` leaves the slot empty when a socket cannot be created, for example
++            // because the process is out of file descriptors. The next tick tries again.
++            var replicas_unreserved: u32 = 0;
+             for (bus.replicas[replica_next..], replica_next..) |connection, replica| {
+-                if (connection == null) bus.connect(@intCast(replica));
++                if (connection == null) {
++                    bus.connect(@intCast(replica));
++                    if (bus.replicas[replica] == null) replicas_unreserved += 1;
++                }
+             }
+-            assert(bus.connections_used >= bus.replicas.len - replica_next);
++            assert(bus.connections_used + replicas_unreserved >= bus.replicas.len - replica_next);
+         }
+ 
+         fn tick_accept(bus: *MessageBus) void {

@@ -1,0 +1,1180 @@
+{
+  "schema_version": "2",
+  "system": "tigerbeetle",
+  "generated_by": "consolidate",
+  "workflow_complete": true,
+  "findings": [
+    {
+      "id": "MC-1",
+      "title": "After two restarts a replica forgets that it lost a prepare, and a committed op is truncated",
+      "source": "model-checking",
+      "scenario": "1, WAL recovery and the right to nack (ledger D-1, brief MC-1)",
+      "invariant": "CommittedOpSurvives",
+      "config": "MC_hunt_wal_recovery_committed.cfg",
+      "counterexample": "spec/output/MC_hunt_wal_recovery_committed.bfs1.out",
+      "affected_code": [
+        "src/vsr/journal.zig:1292",
+        "src/vsr/journal.zig:1574",
+        "src/vsr/journal.zig:1690",
+        "src/vsr/journal.zig:2154",
+        "src/vsr/replica.zig:8878"
+      ],
+      "summary": "After a restart, recovery finds a redundant header without its prepare, marks the log slot as faulty and sets the checksum of the redundant header in memory to 0, so that the mark survives another restart (src/vsr/journal.zig:1572-1575). Right after that loop, recover_slots copies the array of valid headers over all redundant headers (src/vsr/journal.zig:1292-1297) and loses the invalid checksum, so the next write of that header sector stores a valid reserved header. After a second restart the slot counts as empty, and the replica nacks an op that it had acknowledged. With a second nack from a replica that never received the op, a new primary truncates the committed op. This needs one completed prepare write without effect, two restarts of that replica and a missing primary (ledger row D-1; seen in traces/wal_lost_write.ndjson and traces/findings/wal_lost_write.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 1 (WAL recovery and the right to nack), for its first failure: a replica nacks an op that it acknowledged. Absorbs ledger row D-1: same code sites (src/vsr/journal.zig:1292, 1574, 1690 and 2154; src/vsr/replica.zig:8878) and same mechanism. In the counterexample the prepare write of op 1 is lost at R2 (state 8), the first restart marks the slot as faulty (state 14), the next header-sector write stores a valid reserved header (state 16), the second restart takes the slot as clean (state 18), R2 nacks the committed op (state 19) and it is truncated (state 20).",
+      "ledger_ids": [
+        "D-1"
+      ]
+    },
+    {
+      "id": "MC-2",
+      "title": "Queueing an op destroys the proof that its write was torn, and no view starts after a power loss",
+      "source": "model-checking",
+      "scenario": "1, WAL recovery and the right to nack (ledger D-2, brief MC-2)",
+      "invariant": "ViewChangeCompletesWithAll",
+      "config": "MC_hunt_wal_recovery_queued_live.cfg",
+      "counterexample": "spec/output/MC_hunt_wal_recovery_queued_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/journal.zig:1779",
+        "src/vsr/journal.zig:1455",
+        "src/vsr/replica.zig:11997"
+      ],
+      "summary": "When an op is queued for writing, set_header_as_dirty replaces the redundant header of its slot in memory by a reserved one (src/vsr/journal.zig:1779-1780). Another op in the same header sector then writes the whole sector, so the reserved header reaches the disk before the prepare of the queued op is written. If a power loss tears that prepare, recovery finds a reserved header next to a damaged prepare and gives up (src/vsr/journal.zig:1455), although the op was never acknowledged. If this happens on two of three replicas, both open in recovering_head and do not vote, so no view starts any more although all replicas are running. The counterexample needs one power loss and no other fault (ledger row D-2; seen in traces/wal_torn_newest.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 1 (WAL recovery and the right to nack), for its second failure: an op that nobody acknowledged can never be nacked. Absorbs ledger row D-2: same code sites (src/vsr/journal.zig:1779 and 1455) and same mechanism. In the counterexample, queueing op 8 resets its redundant header in memory (states 87, 89 and 91), the header write of op 7 carries the reserved header to disk at R1 and R2 while op 8 is torn there (states 97-98), and both replicas open in recovering_head (states 100-101), so no view starts.",
+      "ledger_ids": [
+        "D-2"
+      ]
+    },
+    {
+      "id": "MC-3",
+      "title": "A torn op below an intact one can neither be served nor nacked, and no view starts",
+      "source": "model-checking",
+      "scenario": "1, WAL recovery and the right to nack (ledger D-3, brief MC-2)",
+      "invariant": "ViewChangeCompletesWithAll",
+      "config": "MC_hunt_wal_recovery_below_live.cfg",
+      "counterexample": "spec/output/MC_hunt_wal_recovery_below_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/journal.zig:1391",
+        "src/vsr/journal.zig:1433",
+        "src/vsr/replica.zig:11997"
+      ],
+      "summary": "After a power loss torn_prepares empties only damaged slots after the newest intact op (src/vsr/journal.zig:1391-1403 and 1433-1435). Several prepares are written at the same time, so the newer one can be intact and the older one torn; the torn slot is then below this range and stays faulty, although its old header proves that the op was never acknowledged. If the op is torn on two of three replicas, nobody can serve it, and only one replica can nack it. The new primary reports a deadlocked quorum (src/vsr/replica.zig:2653-2660) in every view, although all three replicas are running and connected. The open PR #3901 fixes this layout but not findings MC-2 and MC-4 (ledger row D-3; seen in traces/wal_torn_below_intact.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 1 (WAL recovery and the right to nack): the same failure as in MC-2, an op that nobody acknowledged can never be nacked, with another cause. Absorbs ledger row D-3: same code sites (src/vsr/journal.zig:1391 and 1433) and same mechanism. In the counterexample op 7 is torn and op 8 is intact at R1 and R2 (states 94-95), the slot of op 7 stays faulty after the restart (states 97 and 100), and the vote of R2 lists op 7 as neither nacked nor present (state 102).",
+      "ledger_ids": [
+        "D-3"
+      ]
+    },
+    {
+      "id": "MC-4",
+      "title": "While the log is filled for the first time, one torn op blocks every view change",
+      "source": "model-checking",
+      "scenario": "1, WAL recovery and the right to nack (brief MC-2; layout E in the analysis of D-2 and D-3)",
+      "invariant": "ViewChangeCompletes",
+      "config": "MC_hunt_wal_recovery_live.cfg",
+      "counterexample": "spec/output/MC_hunt_wal_recovery_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/journal.zig:1455",
+        "src/vsr/journal.zig:2328"
+      ],
+      "summary": "A formatted log has a reserved redundant header in every slot, so until the log has wrapped once, a torn prepare always lies next to a reserved header. torn_prepares does not accept a reserved header as a proof that the write was never finished (src/vsr/journal.zig:1455), so the slot stays faulty, and a replica whose newest op is torn opens in recovering_head and does not vote. With one other replica down no view can start (11 states); with the op torn on two of three replicas the cluster is stuck although all three are running (14 states, spec/output/MC_hunt_wal_recovery_live.all.bfs1.out). No other write has to be in flight. This is not a row of the ledger; the analysis of D-2 and D-3 calls it layout E and reproduced it in the simulated cluster (analysis-report.md), but there is no trace of it.",
+      "dedup_note": "Also covers code-review Scenario 1 (WAL recovery and the right to nack): an op that nobody acknowledged can neither be served nor nacked. No ledger row is absorbed. The finding shares the symptom and the check at src/vsr/journal.zig:1455 with ledger row D-2 (absorbed by MC-2), but here the reserved header next to the torn prepare (state 5) comes from formatting the log and not from queueing an op (src/vsr/journal.zig:1779), so it stays a finding of its own.",
+      "ledger_ids": []
+    },
+    {
+      "id": "MC-5",
+      "title": "A crash between the two log writes leaves a replica without a vote, and a healthy quorum cannot elect a primary",
+      "source": "model-checking",
+      "scenario": "1, WAL recovery and the right to nack (ledger D-4, brief MC-3)",
+      "invariant": "ViewChangeCompletes",
+      "config": "MC_hunt_wal_recovery_head_live.cfg",
+      "counterexample": "spec/output/MC_hunt_wal_recovery_head_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/journal.zig:2341",
+        "src/vsr/journal.zig:2329",
+        "src/vsr/journal.zig:1313",
+        "src/vsr/replica.zig:7085",
+        "src/vsr/replica.zig:6834",
+        "src/vsr/replica.zig:6907"
+      ],
+      "summary": "After a view change the same op number can be prepared again, and a backup that crashes after writing the new prepare and before writing its header has a header of the old view and a prepare of the new view in one slot; recovery marks the slot as faulty (case @O, src/vsr/journal.zig:2341). If it is the newest op, the replica opens in recovering_head, ignores all votes and waits for a view message, which only a primary sends (src/vsr/replica.zig:6834 and 6907). If the primary is gone, two of three replicas are running and connected and both have the op intact, but no view can start. The same happens if the crash tears the new prepare (case @C, src/vsr/journal.zig:2329). Issue #1787 reported this deadlock, and PR #2711 removed its fix (ledger row D-4; seen in traces/wal_two_views.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 1 (WAL recovery and the right to nack): a crash between the two log writes leaves evidence that recovery cannot interpret. Absorbs ledger row D-4: same code sites (src/vsr/journal.zig:2341; src/vsr/replica.zig:7085, 6834 and 6907) and same mechanism. In the counterexample R0 crashes with the prepare of view 2 next to the header of view 1 (state 18), opens in recovering_head (state 19) and does not vote after the primary R2 has crashed (states 20-26).",
+      "ledger_ids": [
+        "D-4"
+      ]
+    },
+    {
+      "id": "MC-6",
+      "title": "`tigerbeetle recover` can give a rebuilt replica a view in which the lost one has already voted",
+      "source": "model-checking",
+      "scenario": "2, rejoining after disk loss (ledger D-5, brief MC-4)",
+      "invariant": "CommittedOpSurvives",
+      "config": "MC_hunt_disk_loss_committed.cfg",
+      "counterexample": "spec/output/MC_hunt_disk_loss_committed.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica_reformat.zig:173",
+        "src/vsr/replica_reformat.zig:14",
+        "src/vsr/replica.zig:2701",
+        "src/vsr/replica.zig:10238"
+      ],
+      "summary": "`tigerbeetle recover` gives a new data file the view of the operator's client plus 2 (src/vsr/replica_reformat.zig:173) and assumes that the lost replica has voted for the client's view plus 1 at most. A primary that lags behind a checkpoint gives up its view and jumps up to N - 1 views ahead (src/vsr/replica.zig:2701-2725), so its last vote can be for a much later view. With five replicas the rebuilt replica acknowledges a new op in an earlier view, while the primary of the later view still remembers its old vote. Together with one more vote the old one completes a quorum that does not know the op, and the committed op is truncated. Never more than two of five replicas are unavailable (ledger row D-5; seen in traces/recover_old_vote.ndjson and traces/findings/recover_old_vote.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 2 (rejoining after disk loss): the view chosen by `recover` is not above every view in which the lost replica voted. Absorbs ledger row D-5: same code sites (src/vsr/replica_reformat.zig:173 and src/vsr/replica.zig:2701) and same mechanism. In the counterexample with five replicas, R2 jumps from view 2 to view 6 and votes (state 16), loses its disk (state 18), is rebuilt in view 5 (states 50-51) and helps to commit op 5 (states 63-65); then its old vote completes view 6 without op 5 (state 67).",
+      "ledger_ids": [
+        "D-5"
+      ]
+    },
+    {
+      "id": "MC-7",
+      "title": "A synced replica vouches for a checkpoint although client replies are missing, and a reply can be lost for good",
+      "source": "model-checking",
+      "scenario": "3, checkpoint durability and state-sync acknowledgements (ledger D-7, brief MC-5)",
+      "invariant": "LatestReplyObtainable",
+      "config": "MC_hunt_checkpoint_sync_reply.cfg",
+      "counterexample": "spec/output/MC_hunt_checkpoint_sync_reply.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:7174",
+        "src/vsr/replica.zig:10800",
+        "src/vsr/replica.zig:2851"
+      ],
+      "summary": "After a state sync a replica may acknowledge new ops as soon as its tables are complete: op_prepare_ok_max asks sync_grid_done (src/vsr/replica.zig:7174 and 10800-10805), which ignores missing client replies. These acknowledgements also vouch for the synced checkpoint, so it counts as durable although only one replica has all of its replies. If that replica is lost for good, and the third replica syncs to the checkpoint instead of executing its log, no replica has the reply to the latest request of a client any more, and none can compute it again. The client repeats its request for ever. The documentation counts client replies as part of a durable checkpoint (docs/internals/sync.md:16 and 46-47; ledger row D-7; seen in traces/sync_reply_lost.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 3 (checkpoint durability and state-sync acknowledgements): an acknowledgement vouches for a checkpoint of which a part is missing, here the client replies. Absorbs ledger row D-7: same code sites (src/vsr/replica.zig:7174 and 10800) and same mechanism. In the counterexample R0 acknowledges op 6 while both replies are missing (states 34-39), the holder of the only copy is lost for good (state 41), and R2 syncs past the request (state 44). The ledger row's schedule also has a log wrap and a view change, which the counterexample does not need.",
+      "ledger_ids": [
+        "D-7"
+      ]
+    },
+    {
+      "id": "MC-8",
+      "title": "One reply that cannot be obtained blocks the repair of all others",
+      "source": "model-checking",
+      "scenario": "3, checkpoint durability and state-sync acknowledgements (ledger D-8, brief MC-6)",
+      "invariant": "RepliesEventuallyRepaired",
+      "config": "MC_hunt_checkpoint_sync_live.cfg",
+      "counterexample": "spec/output/MC_hunt_checkpoint_sync_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:7767"
+      ],
+      "summary": "The repair timeout asks for one missing client reply each time and always for the one in the lowest slot (client_replies.faulty.first_set(), src/vsr/replica.zig:7767). If no running peer can provide this reply, for example because its copy is damaged, the request is repeated for ever. The replies in all higher slots are never requested, although healthy peers have them. This also keeps the window of finding MC-7 open for an unlimited time (ledger row D-8; seen in traces/sync_lowest_reply.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 3 (checkpoint durability and state-sync acknowledgements), for the repair of client replies that starves. Absorbs ledger row D-8: same code site (src/vsr/replica.zig:7767) and same mechanism. In the counterexample R1 cannot provide the reply in the lowest slot (states 34 and 42), and R0 never gets the next one although R1 has it (states 43-44, repeated for ever).",
+      "ledger_ids": [
+        "D-8"
+      ]
+    },
+    {
+      "id": "MC-9",
+      "title": "State sync marks a reply as missing while the same reply is being written, and the replica panics",
+      "source": "model-checking",
+      "scenario": "3, checkpoint durability and state-sync acknowledgements (ledger D-9, brief MC-7)",
+      "invariant": "ReplyWriteConsistent",
+      "config": "MC_hunt_checkpoint_sync_reply_writes.cfg",
+      "counterexample": "spec/output/MC_hunt_checkpoint_sync_reply_writes.bfs1.out",
+      "affected_code": [
+        "src/vsr/client_replies.zig:176",
+        "src/vsr/replica.zig:1010",
+        "src/vsr/replica.zig:10557",
+        "src/vsr/replica.zig:6710",
+        "src/vsr/replica.zig:3241"
+      ],
+      "summary": "A replica that is still writing a client reply starts a state sync; the sync clears the faulty marks of the replies but lets the write go on (src/vsr/replica.zig:10557-10560). When the synced session table is opened, client_sessions_open_callback marks every reply in the synced range as faulty without looking at writes in flight (src/vsr/replica.zig:998-1012). If the table names the same reply that is being written, the slot is faulty and in flight at the same time. The next request that reads this reply, a repeated client request (src/vsr/replica.zig:6710) or get_reply (src/vsr/replica.zig:3241), hits the failing assertion at src/vsr/client_replies.zig:176, and the replica panics. No fault is needed, only a slow write and a lagging replica (ledger row D-9; traces/sync_reply_write.ndjson ends with this panic).",
+      "dedup_note": "Also covers code-review Scenario 3 (checkpoint durability and state-sync acknowledgements), for the race between a reply write and state sync. Absorbs ledger row D-9: same code sites (src/vsr/client_replies.zig:176 and src/vsr/replica.zig:1010) and same mechanism. In the counterexample the write of client c1's reply at R2 is in flight when R2 installs checkpoint 3 (state 69), and R2 marks the same reply as missing (state 70).",
+      "ledger_ids": [
+        "D-9"
+      ]
+    },
+    {
+      "id": "MC-10",
+      "title": "A synced replica vouches for a checkpoint before its blocks are on disk",
+      "source": "model-checking",
+      "scenario": "3, checkpoint durability and state-sync acknowledgements (ledger D-10, brief MC-8)",
+      "invariant": "DurableCheckpointObtainable",
+      "config": "MC_hunt_checkpoint_sync_blocks_lost.cfg",
+      "counterexample": "spec/output/MC_hunt_checkpoint_sync_blocks_lost.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:3499",
+        "src/vsr/replica.zig:10804",
+        "src/vsr/replica.zig:10899",
+        "src/vsr/replica.zig:2689"
+      ],
+      "summary": "A syncing replica hands each received block to the waiting reads before it writes the block to its own disk (on_block, src/vsr/replica.zig:3499 and 3538). sync_grid_done looks only at the tables (src/vsr/replica.zig:10800-10805), so the replica acknowledges new ops, and thereby vouches for the checkpoint, while the blocks of the checkpoint itself are not on disk yet. If it crashes now and the only other holder of the blocks is lost for good, no replica can provide the durable checkpoint. The third replica could execute the log up to the checkpoint but has to give way to the synced one, which cannot open its checkpoint, so no view starts any more (spec/output/MC_hunt_checkpoint_sync_blocks_live.bfs1.out). The early acknowledgement is also seen in traces/sync_blocks_pending.ndjson (ledger row D-10).",
+      "dedup_note": "Also covers code-review Scenario 3 (checkpoint durability and state-sync acknowledgements): an acknowledgement vouches for a checkpoint of which a part is missing, here the checkpoint's own blocks. Absorbs ledger row D-10: same code sites (src/vsr/replica.zig:3499, 10804 and 10899) and same mechanism. In the counterexample R0 acknowledges op 6 while the blocks are still being written (states 24-31), loses them in a crash (state 33), and the only other holder is lost for good (state 36). In the ledger row's experiment log replay made up for the missing blocks; the counterexample shows a case in which it does not.",
+      "ledger_ids": [
+        "D-10"
+      ]
+    },
+    {
+      "id": "MC-11",
+      "title": "A replaced primary evicts a client whose session is alive",
+      "source": "model-checking",
+      "scenario": "4, stale primary answering clients (ledger D-13, brief MC-9)",
+      "invariant": "EvictionSound",
+      "config": "MC_hunt_stale_primary_eviction.cfg",
+      "counterexample": "spec/output/MC_hunt_stale_primary_eviction.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:6679",
+        "src/vsr/replica.zig:9021",
+        "src/vsr/client.zig:444"
+      ],
+      "summary": "A primary that has been replaced and is cut off from the other replicas, but not from the clients, evicts every client whose session it does not know (src/vsr/replica.zig:6663-6681); the condition commit_min >= session of the ping path (src/vsr/replica.zig:6072-6073) is missing here. The client is meant to be protected by its view number, but a backup that commits before its new log view is durable replies with the old view (src/vsr/replica.zig:2994-2996 and 9021). The client therefore accepts the eviction of the old primary (src/vsr/client.zig:444), and the application is told that its session is gone although it is alive. The counterexample has four replicas; traces/evict_live_session.ndjson shows it with five (ledger row D-13).",
+      "dedup_note": "Also covers code-review Scenario 4 (stale primary answering clients), for the eviction with reason no_session. Absorbs ledger row D-13: same code sites (src/vsr/replica.zig:6679 and 9021; src/vsr/client.zig:444) and same mechanism. In the counterexample with four replicas, R1 replies with view 1 before its new log view is durable (state 37), and the replaced primary R2 evicts the client with view 2, which the client accepts (states 40-41).",
+      "ledger_ids": [
+        "D-13"
+      ]
+    },
+    {
+      "id": "MC-12",
+      "title": "During an upgrade a primary on the old release evicts clients that the cluster accepts",
+      "source": "model-checking",
+      "scenario": "4, stale primary answering clients (ledger D-14, brief MC-10)",
+      "invariant": "EvictionSound",
+      "config": "MC_hunt_stale_primary_release.cfg",
+      "counterexample": "spec/output/MC_hunt_stale_primary_release.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:6353",
+        "src/vsr/replica.zig:6111"
+      ],
+      "summary": "During an upgrade the primary on the old release is cut off from the other replicas, which finish the upgrade and start a new view. The old primary still answers clients and evicts an upgraded client with client_release_too_high (src/vsr/replica.zig:6345-6358 for requests, 6102-6117 for pings) without checking whether it has been replaced. A new client knows no view (view 0) and therefore accepts evictions of every view (src/vsr/client.zig:444). The operator is told that the client is too new, although the cluster already runs its release (ledger row D-14; seen in traces/evict_new_release.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 4 (stale primary answering clients), for the eviction with reason client_release_too_high during an upgrade. Absorbs ledger row D-14: same code sites (src/vsr/replica.zig:6353 and 6111) and same mechanism. In the counterexample the upgraded client sends its register with view 0 (state 31), the old primary R1 evicts it (state 36) and the client accepts (state 37). The counterexample takes the request path; the ping path (src/vsr/replica.zig:6111) is the same defect and fails in a variant of the search.",
+      "ledger_ids": [
+        "D-14"
+      ]
+    },
+    {
+      "id": "MC-13",
+      "title": "Pulses carry the unsynchronized clock of the primary into the cluster time",
+      "source": "model-checking",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-15, brief MC-11)",
+      "invariant": "PulseTimestampBounded",
+      "config": "MC_hunt_time_pulse.cfg",
+      "counterexample": "spec/output/MC_hunt_time_pulse.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:3975",
+        "src/vsr/replica.zig:3982",
+        "src/vsr/replica.zig:1974"
+      ],
+      "summary": "on_pulse_timeout reads the raw operating system clock (clock.realtime(), src/vsr/replica.zig:3975) and raises prepare_timestamp of the state machine to it (src/vsr/replica.zig:3982). Client requests use the time that a quorum of clocks agrees on, but pulses skip this check, because they come from the replica itself (src/vsr/replica.zig:1974). If the clock of the primary is ahead, the pulse carries this time to all replicas, and because the cluster time never goes back, all later operations get wrong timestamps too. Pending transfers expire too early. In traces/pulse_clock_ahead.ndjson requests are still stamped 37 s ahead after the clock has been corrected (ledger row D-15).",
+      "dedup_note": "Also covers code-review Scenario 5 (time, pulses and a primary that does not step down), for pulses that bypass the clock check. Absorbs ledger row D-15: same code sites (src/vsr/replica.zig:3975 and 1974) and same mechanism. In the counterexample the clock of R1 jumps ahead by 3 (state 2), and R1 stamps a pulse with time 4 while the real time is 0 (state 3). Ledger rows D-17 and D-21 of the same Scenario have no counterexample and are the separate candidates CR-D-17 and CR-D-21.",
+      "ledger_ids": [
+        "D-15"
+      ]
+    },
+    {
+      "id": "MC-14",
+      "title": "Pulses keep a primary in office that cannot accept any client request",
+      "source": "model-checking",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-16, brief MC-12)",
+      "invariant": "PrimaryServesOrSteps",
+      "config": "MC_hunt_time_pulse_live.cfg",
+      "counterexample": "spec/output/MC_hunt_time_pulse_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:2293",
+        "src/vsr/replica.zig:2336",
+        "src/vsr/replica.zig:1980"
+      ],
+      "summary": "A primary without a synchronized clock drops all client requests and starts its abdication timer (src/vsr/replica.zig:1978-1981). Every new acknowledgement of a prepare cancels the abdication (src/vsr/replica.zig:2292-2297), and the timer stops when no prepare waits for its quorum (src/vsr/replica.zig:2334-2336). Pulses are prepared without a synchronized clock and are committed as long as pending transfers expire, so they keep cancelling the abdication. The primary keeps its role for ever and serves no client (ledger row D-16; seen in traces/pulse_keeps_primary.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 5 (time, pulses and a primary that does not step down), for pulses that keep cancelling the abdication. Absorbs ledger row D-16: same code sites (src/vsr/replica.zig:2293, 2336 and 1980) and same mechanism. In the counterexample R1 loses its synchronized clock (state 5), its abdication timer fires (state 7), an acknowledgement of a pulse cancels the abdication and stops the timer (state 8), the pulse commits (state 9), and the next pulse starts the cycle again (back to state 5).",
+      "ledger_ids": [
+        "D-16"
+      ]
+    },
+    {
+      "id": "MC-15",
+      "title": "A primary whose disk hangs keeps its role and serves nobody",
+      "source": "model-checking",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-18, brief MC-12)",
+      "invariant": "PrimaryServesOrSteps",
+      "config": "MC_hunt_time_pulse_disk_live.cfg",
+      "counterexample": "spec/output/MC_hunt_time_pulse_disk_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:4324",
+        "src/vsr/replica.zig:2336"
+      ],
+      "summary": "The disk of the primary stops answering while the process goes on. The backups still acknowledge its prepares, but the primary cannot execute them, because this needs its disk, and no other commit starts while one is in progress (src/vsr/replica.zig:4324-4331). The abdication timer covers replication only and stops as soon as no prepare waits for its quorum (src/vsr/replica.zig:2334-2336). The heartbeats go on, so the backups stay with this primary, and no client gets an answer although two healthy replicas have the op (ledger row D-18; seen in traces/primary_disk_hangs.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 5 (time, pulses and a primary that does not step down), for a primary whose disk hangs. Absorbs ledger row D-18: same code sites (src/vsr/replica.zig:4324 and 2334-2336) and same mechanism. In the counterexample the disk of R1 hangs (state 2), the quorum for op 1 stops the abdication timer (state 11), and R1 never executes op 1 but keeps its role (state 12).",
+      "ledger_ids": [
+        "D-18"
+      ]
+    },
+    {
+      "id": "MC-16",
+      "title": "A primary that receives no requests keeps its role",
+      "source": "model-checking",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-19, brief MC-12)",
+      "invariant": "PrimaryServesOrSteps",
+      "config": "MC_hunt_time_pulse_requests_live.cfg",
+      "counterexample": "spec/output/MC_hunt_time_pulse_requests_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:2392",
+        "src/vsr/replica.zig:2431"
+      ],
+      "summary": "Client requests to the primary are lost, while its own messages still arrive. The abdication timer of the primary starts only when a request arrives or a prepare waits for its quorum, so nothing starts it. The backups also receive the requests (src/vsr/client.zig:743-753) but judge the primary only by its heartbeats and prepares (src/vsr/replica.zig:2431 and 2046), so they do not ask for a view change, and the client waits for ever. The gap is described in a TODO (src/vsr/replica.zig:2392-2395), and a test asserts that the cluster is unavailable (src/vsr/replica_test.zig:479-495; ledger row D-19; seen in traces/network_primary_all_send_only.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 5 (time, pulses and a primary that does not step down), for a primary that receives no requests. Absorbs ledger row D-19: same code site (src/vsr/replica.zig:2392) and same mechanism. In the counterexample requests to R1 are lost (state 2), its heartbeats still arrive (state 4), and nothing else happens (state 5).",
+      "ledger_ids": [
+        "D-19"
+      ]
+    },
+    {
+      "id": "MC-17",
+      "title": "A replica that is cut off only from the primary cannot catch up, and the next failure stops the cluster",
+      "source": "model-checking",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-20, brief MC-12)",
+      "invariant": "PrimaryServesOrSteps",
+      "config": "MC_hunt_time_pulse_link_live.cfg",
+      "counterexample": "spec/output/MC_hunt_time_pulse_link_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:11207",
+        "src/vsr/replica.zig:6243",
+        "src/vsr/replica.zig:3033"
+      ],
+      "summary": "A replica that restarts with an uncertain newest op opens in recovering_head and cannot vote until it gets a view message. It asks only the primary of the view (src/vsr/replica.zig:11206-11215), and every other replica ignores the request (src/vsr/replica.zig:6240-6249). If the link between this replica and the primary is broken and the primary then fails, the replica cannot leave recovering_head, although it is connected to a healthy backup that has everything it needs. Two of three replicas are running and connected, and no view can start. The gap is described in a TODO of the simulator (src/vopr.zig:933-959; ledger row D-20; seen in traces/get_view_link_lost.ndjson).",
+      "dedup_note": "Also covers code-review Scenario 5 (time, pulses and a primary that does not step down), for a replica that has lost only its link to the primary. Absorbs ledger row D-20: same code sites (src/vsr/replica.zig:3033 and 6243) and same mechanism. In the counterexample R0 is in recovering_head (state 16), its link to the primary R1 is cut (states 17-18), R1 crashes (state 19), and R0 cannot vote although it is connected to R2 (states 21-22).",
+      "ledger_ids": [
+        "D-20"
+      ]
+    },
+    {
+      "id": "MC-18",
+      "title": "The cluster upgrades although a counted replica no longer has the new release",
+      "source": "model-checking",
+      "scenario": "6, upgrade decision with stale votes (ledger D-22, brief MC-14)",
+      "invariant": "UpgradeQuorumCurrent",
+      "config": "MC_hunt_upgrade.cfg",
+      "counterexample": "spec/output/MC_hunt_upgrade.find_D22.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:1869",
+        "src/vsr/replica.zig:4032"
+      ],
+      "summary": "The primary remembers the releases that each replica announced in its last ping; an entry is replaced by a later ping but never expires (src/vsr/replica.zig:1869-1877). on_upgrade_timeout counts all entries (src/vsr/replica.zig:4031-4041), also those of replicas that have stopped or have been rolled back to the old binary since. An upgrade needs all replicas, so that none is left behind (src/vsr.zig:1257-1261); with an outdated entry the primary prepares it although one replica no longer has the new release and cannot start afterwards. The counterexample uses the constants of the config with a fixed schedule; the free search finds a shorter one (10 states, spec/output/MC_hunt_upgrade.bfs1.out) in which the ping is still in the network. The real trace traces/upgrade_stale_vote.ndjson shows it with a replica that has crashed (ledger row D-22).",
+      "dedup_note": "Also covers code-review Scenario 6 (upgrade decision with stale votes). Absorbs ledger row D-22: same code sites (src/vsr/replica.zig:1869 and 4032) and same mechanism. In the counterexample R1 stores the release announced by R0 (state 4), R0 stops and returns with the old binary (states 5-7), and R1 still counts the old entry when it prepares the upgrade (state 12).",
+      "ledger_ids": [
+        "D-22"
+      ]
+    },
+    {
+      "id": "CR-D-6",
+      "title": "`tigerbeetle recover` writes the release of the current binary into the new data file, and the rebuilt replica cannot start",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/tigerbeetle/main.zig:643"
+      ],
+      "summary": "`tigerbeetle recover` stores the release of the running binary in the root checkpoint of the new data file (src/tigerbeetle/main.zig:643), and the release is part of the checkpoint id (src/vsr/superblock.zig:384-388 and 444-446). The trigger is a cluster that was formatted with release A, was upgraded to B and has not passed its third checkpoint yet (op 2879 in production): an operator who runs `recover` with the current binary B creates a file whose checkpoint id differs from the rest of the cluster. The recovered replica then panics on every start (src/vsr/replica.zig:7985 or src/vsr/superblock.zig:1057) until the cluster has passed its third checkpoint. The code analysis reproduced this in the simulated cluster, and recovering with release A works (/mnt/run/tmp/ca/scratch_d6/rel_production.log and /mnt/run/tmp/ca/scratch_d6/rel_late.log). The simulator always reformats with the first release (src/testing/cluster.zig:864), so it never reaches this case.",
+      "ledger_ids": [
+        "D-6"
+      ]
+    },
+    {
+      "id": "CR-D-11",
+      "title": "macOS: a synced replica acknowledges grid blocks that have not been flushed, and a power loss can lose them",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/storage.zig:411",
+        "src/vsr.zig:205",
+        "src/stdx/io/darwin.zig:22"
+      ],
+      "summary": "On macOS grid blocks are written without a synchronous flush, because the grid zone does not ask for one (src/vsr.zig:205 and src/storage.zig:411) and `dsync_all` is false on this platform (src/stdx/io/darwin.zig:22); Linux and Windows write synchronously. The commit path flushes these blocks only at a checkpoint (src/vsr/replica.zig:5143-5151), but after a state sync the replica sends its withheld acknowledgements without a flush (src/vsr/replica.zig:10899). If the power fails after such an acknowledgement and before the next flush, grid blocks that the acknowledgement vouched for can be lost. The code analysis found this by reading only; it notes that the damage is limited, because the replica fetches the tables of the sync range recorded in its superblock again and only checkpoints that are not yet durable are affected.",
+      "ledger_ids": [
+        "D-11"
+      ]
+    },
+    {
+      "id": "CR-D-12",
+      "title": "An assertion that never holds with the production constants keeps a replica down whose newest log entry is the checkpoint it synced to",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/journal.zig:1395"
+      ],
+      "summary": "At startup `torn_prepares` handles the case that the newest op in the log is exactly the checkpoint op and asserts `op_prepare_max_slot.index == op_checkpoint_slot.index` (src/vsr/journal.zig:1394-1395). This needs `op_prepare_max` to be one log length above the checkpoint, but in production it is checkpoint + 1008 with 1024 slots (src/vsr.zig:1689-1693), so the assertion always fails there; with the test constants it always holds. The trigger is a replica whose newest logged op is a checkpoint op, that state-syncs to that checkpoint in a quiet cluster and restarts (crash or automatic upgrade) before a newer prepare arrives. It then panics on every start and stays down until its data file is replaced. The code analysis reproduced this in the simulated cluster with a pipeline of 3 (/mnt/run/tmp/ca/work_i1/tb_vopr/) and with an edited production data file (3 of 3 starts); the code is from 87cb2cbff (0.16.4), and the open PR #3901 would remove it.",
+      "ledger_ids": [
+        "D-12"
+      ]
+    },
+    {
+      "id": "CR-D-17",
+      "title": "A healthy idle primary steps down because the abdication timer is not stopped when its clock synchronizes",
+      "source": "code-review",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-17, brief MC-13)",
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/replica.zig:1980",
+        "src/vsr/replica.zig:3712"
+      ],
+      "summary": "A primary that drops a client request because its clock is not synchronized yet starts its abdication timer (src/vsr/replica.zig:1978-1981), and no code stops this timer when the clock synchronizes. The trigger is one such dropped request, after which the clock synchronizes and no prepare follows for 10 s. `on_primary_abdicate_timeout` then sets `primary_abdicating` (src/vsr/replica.zig:3702-3713), and the healthy idle primary stops its heartbeats (src/vsr/replica.zig:11428-11436), which forces an unnecessary view change. The code analysis found this by reading. Model checking has no counterexample: the search of the liveness configuration MC_hunt_time_pulse_timer_live.cfg was complete and found no violation, because clients are still served after the unnecessary view change.",
+      "ledger_ids": [
+        "D-17"
+      ]
+    },
+    {
+      "id": "CR-D-21",
+      "title": "Prepares of a stale primary count as heartbeats and delay the failover",
+      "source": "code-review",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-21, brief MC-13)",
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/replica.zig:2046",
+        "src/vsr/replica.zig:2062"
+      ],
+      "summary": "`on_prepare` signals the failure detector for every prepare above the backup's newest op (src/vsr/replica.zig:2045-2047) and checks the view of the message only afterwards (src/vsr/replica.zig:2062), while `on_commit` compares the view first (src/vsr/replica.zig:2408-2431). The trigger is a stale primary of an older view that keeps resending a prepare above the backups' newest ops while the current primary is down. The backups take these prepares for signs of life and start the view change too late, by up to about 20 s. The code analysis found this by reading and calls the delay bounded. It was not model-checked, because the model has no durations; a later estimate from the code says that the delay ends with probability 1 but has no fixed bound.",
+      "ledger_ids": [
+        "D-21"
+      ]
+    },
+    {
+      "id": "CR-D-23",
+      "title": "A data-file read that returns an unaligned number of bytes aborts the replica",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/storage.zig:237",
+        "src/storage.zig:408"
+      ],
+      "summary": "`start_read` runs again for each continuation of a partial read and asserts that the offset is a multiple of 4096 (src/storage.zig:237) before it advances the offset by the bytes read (src/storage.zig:243). If the kernel returns a byte count that is not a multiple of 4096, for example because the file was truncated to an unaligned length, the offset becomes unaligned and the next call fails the assertion, although `Read.target()` is written to handle such reads (src/storage.zig:46-76). The replica aborts, on every start if the read happens during startup. The code analysis reproduced this with real processes (/mnt/run/tmp/ca/scripts/i1_e2e_3987.py): with 512 bytes cut off the data file, 6 of 6 starts abort, and without the assertion the replica runs. The write path has the same assertion (src/storage.zig:408) without a known trigger; the ledger lists upstream issue #3987 (open, not fixed) for this defect.",
+      "ledger_ids": [
+        "D-23"
+      ]
+    },
+    {
+      "id": "CR-D-24",
+      "title": "The CDC process sends an AMQP heartbeat into the middle of a half-sent message",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/cdc/amqp.zig:995",
+        "src/cdc/amqp.zig:977",
+        "src/cdc/amqp.zig:1013"
+      ],
+      "summary": "The CDC process answers a heartbeat of the AMQP broker at once with its own heartbeat (src/cdc/amqp.zig:806-808 and 995), and the callback of this send ignores how many bytes were sent (src/cdc/amqp.zig:1013). The only guard checks whether another heartbeat is being sent (src/cdc/amqp.zig:977), not whether a publish has been sent only partially (src/cdc/amqp.zig:709-718), so two sends can be active on one socket. If the broker sends its heartbeat at that moment, the 8 heartbeat bytes land inside the message payload and corrupt the AMQP stream, so the CDC process fails and has to publish again. The code analysis reproduced the corrupted payload over real TCP in 3 of 3 runs (/mnt/run/tmp/ca/work_i1/tb_sym/) but did not test how a broker reacts. The ledger lists upstream issue #3986 (open, not fixed) for this defect.",
+      "ledger_ids": [
+        "D-24"
+      ]
+    },
+    {
+      "id": "CR-D-25",
+      "title": "A block request beyond the local storage limit panics the replica that receives it",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/free_set.zig:469",
+        "src/vsr/grid.zig:1221",
+        "src/vsr/replica.zig:3324"
+      ],
+      "summary": "`on_get_blocks` (src/vsr/replica.zig:3324) reads the requested block from the local grid, which evaluates `maybe(grid.free_set.is_free(address))` (src/vsr/grid.zig:1221). `maybe` only documents a condition, but its argument is evaluated (src/stdx/stdx.zig:400-402), and `is_free` uses the address sent by the peer as an index into a bit set whose size follows from the local storage limit (src/vsr/free_set.zig:469). The trigger is a cluster whose replicas run with different `--limit-storage` values, in which the replica with the larger limit requests a block beyond the limit of the other one. The smaller replica then fails the bounds assertion of the bit set and panics instead of ignoring the request. The code analysis found this by reading.",
+      "ledger_ids": [
+        "D-25"
+      ]
+    },
+    {
+      "id": "CR-D-26",
+      "title": "A `register` request with nonzero body fields panics the primary",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/replica.zig:7528"
+      ],
+      "summary": "`primary_prepare_register` asserts that all fields in the body of a `register` request are zero (src/vsr/replica.zig:7528-7529), but the validation before it checks only the size of the body (src/vsr/message_header.zig:628-644). The trigger is a peer that sends a `register` request with a valid checksum and nonzero fields in the body. The primary then fails the assertion and panics instead of rejecting the request. The code analysis found this by reading; correct clients always send zeros.",
+      "ledger_ids": [
+        "D-26"
+      ]
+    },
+    {
+      "id": "CR-D-27",
+      "title": "`aof recover` never expires pending transfers, and the recovered cluster silently misses transfers",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/aof.zig:449",
+        "src/aof.zig:461"
+      ],
+      "summary": "`aof recover` skips every reserved operation of the log (src/aof.zig:449), and pulses are reserved operations, so the case that is meant to replay them is unreachable (src/aof.zig:460-461). The replica in recovery mode does not create pulses of its own either, because the code expects them to be replayed (src/vsr/replica.zig:11464-11465). If the log contains pending transfers that expired, nothing expires during the replay; transfers that were accepted after an expiry are rejected and missing from the recovered cluster, and the tool exits with code 0. This is a regression from 99f176e52 (0.15.0), and the code analysis reproduced it with real binaries (/mnt/run/tmp/ca/scratch_d6/aof/pulse2/).",
+      "ledger_ids": [
+        "D-27"
+      ]
+    },
+    {
+      "id": "CR-D-28",
+      "title": "`aof merge` aborts after 1,024 entries",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/aof.zig:174"
+      ],
+      "summary": "The AOF writer asserts that fewer than 1,024 entries have been written since the last flush (src/aof.zig:174), but the merge loop never flushes (src/aof.zig:741-776). `aof merge` on more than 1,024 entries therefore aborts at entry 1,025. A log of that length that contains duplicates from a restart cannot be recovered, because it has to be merged first. The defect is from 57f7eceaa, and the test for the command is empty (src/aof.zig:1072); the code analysis reproduced the abort with the real binary (/mnt/run/tmp/ca/scratch_d6/aof/merge1/).",
+      "ledger_ids": [
+        "D-28"
+      ]
+    },
+    {
+      "id": "CR-D-29",
+      "title": "`aof merge` silently drops the rest of a file after one damaged size field",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/aof.zig:531",
+        "src/aof.zig:689"
+      ],
+      "summary": "The AOF reader takes the length of an entry from the `size` field of that entry (src/aof.zig:529-535) before it checks the magic number and the checksum. If the `size` field of one entry is damaged, by a torn entry or a bit flip, so that the entry seems to reach beyond the end of the file, `aof merge` takes it for a truncated last entry (src/aof.zig:689-695). All later entries of that file are dropped as a \"truncated entry at EOF\", and the tool exits with code 0. The code analysis reproduced this: 500 of 900 entries were kept (/mnt/run/tmp/ca/scratch_d6/aof/merge3/).",
+      "ledger_ids": [
+        "D-29"
+      ]
+    },
+    {
+      "id": "CR-D-30",
+      "title": "`aof recover` fails when the log has clients of two releases or when it is run twice",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/aof.zig:427",
+        "src/vsr/client.zig:378",
+        "src/aof.zig:364",
+        "src/vsr.zig:1463"
+      ],
+      "summary": "`aof recover` sends each entry with the release of the client that wrote it (src/aof.zig:427), but the client library asserts that this is its own release (src/vsr/client.zig:378), so a log written by clients of two releases aborts the tool. The client id of the tool is its own release number (src/aof.zig:364), so a second run with the same release against the same cluster, for example after an interruption, hangs, because its registration counts as an old request. A second run with another release registers with timestamp 1 after newer operations and leaves a cluster that panics on its next start (src/vsr.zig:1463). The code analysis reproduced these cases with real binaries and one replica (/mnt/run/tmp/ca/scratch_d6/aof/a3/, /mnt/run/tmp/ca/scratch_d6/aof/a3b/ and /mnt/run/tmp/ca/scratch_d6/aof/a3c/).",
+      "ledger_ids": [
+        "D-30"
+      ]
+    },
+    {
+      "id": "CR-D-31",
+      "title": "A file of 64 MiB or more at the binary path aborts the replica",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/multiversion.zig:1093"
+      ],
+      "summary": "A replica reads the file at its own binary path into a buffer of fixed size, at startup and then every second. If the file is 64 MiB or larger (128 MiB for debug builds), `binary_read_callback` accepts the full buffer (src/multiversion.zig:1132) and calls `binary_read` again, which asserts that the buffer is not full (src/multiversion.zig:1093). The replica aborts instead of rejecting the file. The code analysis reproduced this at startup with a debug build (/mnt/run/tmp/ca/scratch_d6/aof/m1/); the check that runs every second uses the same functions but was not tested.",
+      "ledger_ids": [
+        "D-31"
+      ]
+    },
+    {
+      "id": "CR-D-32",
+      "title": "C client: after an eviction queued batches never complete, and the next submit aborts the application",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/clients/c/tb_client/context.zig:786",
+        "src/clients/c/tb_client/context.zig:577"
+      ],
+      "summary": "When the C client is evicted, it cancels only the request in flight (src/clients/c/tb_client/context.zig:786-787). If at least one more batch is queued at that moment, this batch never completes. The next submit asserts that nothing is queued (src/clients/c/tb_client/context.zig:576-577), fails and aborts the host application. This is a regression from 7fc2b414c (0.18.0), and the code analysis reproduced it with the real server and library (/mnt/run/tmp/ca/work_d4/f1/f1.c).",
+      "ledger_ids": [
+        "D-32"
+      ]
+    },
+    {
+      "id": "CR-D-33",
+      "title": "C client: `tb_client_deinit` can hang forever because the stop notification is lost",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/clients/c/tb_client/signal.zig:132",
+        "src/clients/c/tb_client/signal.zig:54",
+        "src/clients/c/tb_client/signal.zig:100"
+      ],
+      "summary": "The IO thread of the C client reads the flag `listening` and changes its event state in two separate steps (src/clients/c/tb_client/signal.zig:132-142). The trigger is an application that calls `tb_client_deinit` while the IO thread handles an earlier notification and has already read `listening` as true: `stop()` clears the flag (src/clients/c/tb_client/signal.zig:54), but `notify()` returns early because the state is already `notified` (src/clients/c/tb_client/signal.zig:100). The stop notification is lost, the IO thread waits forever and `tb_client_deinit` never returns (src/clients/c/tb_client/context.zig:945-946). The code is from 8fa614b98 (0.16.26), and the code analysis reproduced the hang with the real library after 7,059 to 36,692 open/submit/close cycles (/mnt/run/tmp/ca/work_d4/f1/f11.c and /mnt/run/tmp/ca/work_d4/sig/stress.zig).",
+      "ledger_ids": [
+        "D-33"
+      ]
+    },
+    {
+      "id": "CR-D-34",
+      "title": "C client: a failed thread start aborts the application instead of returning an error",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/clients/c/tb_client/signal.zig:45",
+        "src/clients/c/tb_client/context.zig:389"
+      ],
+      "summary": "If `tb_client_init` cannot create its IO thread, for example because of a process limit, the cleanup `errdefer context.signal.deinit()` runs (src/clients/c/tb_client/context.zig:389). The signal is still listening at that point, which `deinit` forbids with an assertion (src/clients/c/tb_client/signal.zig:45). The host application aborts instead of receiving `TB_INIT_SYSTEM_RESOURCES`. The code analysis reproduced this (/mnt/run/tmp/ca/work_d4/f1/f7.c).",
+      "ledger_ids": [
+        "D-34"
+      ]
+    },
+    {
+      "id": "CR-D-35",
+      "title": "A failed socket creation during a reconnect aborts the client process",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/message_bus.zig:342",
+        "src/message_bus.zig:515"
+      ],
+      "summary": "`connect_connection` is documented to tolerate a failure to create a socket and then leaves the connection unused (src/message_bus.zig:507-521), but its caller asserts right afterwards that the connections are used (src/message_bus.zig:342). The trigger is a client that reconnects while creating a socket fails, for example because the application is out of file descriptors. The assertion fails and the process aborts. The defect is from bbfb444d3 (0.16.32), and the code analysis reproduced it on the client side (/mnt/run/tmp/ca/work_d4/f1/f4.c).",
+      "ledger_ids": [
+        "D-35"
+      ]
+    },
+    {
+      "id": "CR-D-36",
+      "title": "New clients that fill all connection slots lock out a returning replica for up to about 30 seconds",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/client.zig:328",
+        "src/message_bus.zig:477",
+        "src/message_bus.zig:902"
+      ],
+      "summary": "When all connection slots are taken, `reclaim_connection` drops a client to make room for a replica, but it skips new clients, which count as `client_likely` (src/message_bus.zig:474-477), although its comment lists any client. The ping that is meant to identify a new client (src/vsr/client.zig:326-328) is dropped because no connection exists yet (src/message_bus.zig:902). If a replica is unreachable while enough new clients connect to fill every slot of another replica, the returning replica gets no slot for up to about 30 s, which can keep the cluster unavailable that much longer. The code analysis reproduced this with 2 real replicas and 10 slots (/mnt/run/tmp/ca/work_d4/f5/f5.c).",
+      "ledger_ids": [
+        "D-36"
+      ]
+    },
+    {
+      "id": "CR-D-37",
+      "title": "`Timeout.reset` keeps the backed-off interval, and the next lost prepare is resent seconds too late",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr.zig:772"
+      ],
+      "summary": "`Timeout.reset()` clears `attempts` and `ticks` but not the backed-off interval `after_dynamic` (src/vsr.zig:772-778), which only `start()` restores (src/vsr.zig:845-852); it is used at src/vsr/replica.zig:2332, 3647 and 3671. The trigger is a network that drops messages for a while during sustained pipelining, after which the oldest prepare reaches its quorum. The timer keeps the long interval, so the next lost prepare is resent only after up to several seconds instead of 250 ms. The code analysis found this by reading.",
+      "ledger_ids": [
+        "D-37"
+      ]
+    },
+    {
+      "id": "CR-D-38",
+      "title": "The primary never measures a round-trip time when only two replicas are reachable",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/clock.zig:372"
+      ],
+      "summary": "`round_trip_time_median_ns` skips the replica's own sample but compares the number of samples with a quorum that includes it (src/vsr/clock.zig:361-380). The trigger is a two-replica cluster, or a three-replica cluster with one replica unreachable: one sample arrives, but two are needed. The primary never measures a round-trip time, or keeps the last one, so every resend after the first uses the 300 ms default even on a fast network. This is a regression from 72e7087ec, and the code analysis found it by reading.",
+      "ledger_ids": [
+        "D-38"
+      ]
+    },
+    {
+      "id": "CR-D-39",
+      "title": "The simulator reports stuck clusters as passed because it takes replies for lost that are not",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vopr.zig:1287"
+      ],
+      "summary": "When a simulated cluster does not converge, the simulator looks for an excuse, for example a client reply that no replica has any more (src/vopr.zig:1287-1311). Header-only replies, which are never stored (src/vsr/client_replies.zig:7-8), and replies that were resent in a later view, which get a new checksum (src/vsr/replica.zig:9042-9043), count as lost although nothing is lost. Runs that are really stuck are then reported as PASSED. The code analysis measured this with an injected bug: 67 of 111 stuck clusters passed (/mnt/run/tmp/ca/work_d3/tb_blind2/ and /mnt/run/tmp/ca/work_d3/tb_mut/). The defect is in test code only.",
+      "ledger_ids": [
+        "D-39"
+      ]
+    },
+    {
+      "id": "CR-D-40",
+      "title": "A simulated `uniform_partition` can isolate no node at all",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/testing/packet_simulator.zig:335"
+      ],
+      "summary": "In the mode `uniform_partition` the packet simulator draws a side for every node, and if all nodes got the same side it moves one node to side `true` (src/testing/packet_simulator.zig:333-336). If all nodes were already on side `true`, this changes nothing. No node is isolated then, although the function promises to isolate at least one replica (src/testing/packet_simulator.zig:307). The code analysis found this by reading; it concerns test code only, and the ledger lists PR #3938 (open, not merged) for it.",
+      "ledger_ids": [
+        "D-40"
+      ]
+    },
+    {
+      "id": "CR-D-41",
+      "title": "Two replicas: a data file recreated with `format` aborts a replica without an explanation",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/replica.zig:11993"
+      ],
+      "summary": "The trigger is a two-replica cluster in which one data file is lost and recreated with `tigerbeetle format`, which docs/operating/recovering.md forbids. The empty replica nacks everything, and one nack is enough with two replicas, so the assertion that protects committed ops fails (src/vsr/replica.zig:11993). A replica aborts with no explanation; the data is protected, but the operator is not told what is wrong, and the alternative `recover` needs a healthy cluster. The code analysis reproduced this with real processes (/mnt/run/tmp/ca/scripts/i1_e2e_3641.py). The ledger lists upstream issue #3641 (open, not fixed), which shows the same assertion.",
+      "ledger_ids": [
+        "D-41"
+      ]
+    },
+    {
+      "id": "CR-D-42",
+      "title": "Session eviction picks the oldest commit even if that client is still alive",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/client_sessions.zig:291"
+      ],
+      "summary": "When more clients register than `clients_max` allows, the session with the smallest commit is evicted (src/vsr/client_sessions.zig:291). Only the age of the last commit is considered, not whether the client is alive. If the oldest commit belongs to a client that is still alive but idle, this live client is evicted. The code analysis found this by reading; the ledger notes that the maintainers treat it as intended (issue #3944 is closed, and PR #3945 was closed without a merge).",
+      "ledger_ids": [
+        "D-42"
+      ]
+    },
+    {
+      "id": "CR-D-43",
+      "title": "A request of an evicted session still executes, contrary to the documentation",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "docs/reference/sessions.md:43",
+        "src/vsr/replica.zig:5842"
+      ],
+      "summary": "The documentation says that no future request of an evicted session will ever execute (docs/reference/sessions.md:43). If a session is evicted while one of its requests is already prepared, the request still executes, and the code handles this case on purpose (src/vsr/replica.zig:5842-5843). An application that repeats the request in a new session therefore needs its own protection against duplicates. The code analysis reproduced this in the simulated cluster, where the client was told `no_session` and its request was executed afterwards, once (/mnt/run/tmp/ca/work_d4/f9_run.log); the ledger classifies this as a documentation defect.",
+      "ledger_ids": [
+        "D-43"
+      ]
+    },
+    {
+      "id": "CR-D-44",
+      "title": "Unexpected header fields with a valid checksum stop the receiving process",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/message_header.zig:200",
+        "src/vsr/replica.zig:1676",
+        "src/vsr/replica.zig:1777",
+        "src/vsr/replica.zig:1880",
+        "src/vsr/client.zig:507",
+        "src/message_buffer.zig:141"
+      ],
+      "summary": "Several handlers assert on header fields, or use them as an index, without validating them first. The trigger is a peer that sends a header with a valid checksum but an unexpected field: a reserved command (src/vsr/message_header.zig:200), an unknown command (src/message_buffer.zig:141), client 0 in a request (src/vsr/replica.zig:1676), a replica number out of range (src/vsr/replica.zig:1777 and src/vsr/client.zig:507) or an odd release list (src/vsr/replica.zig:1880). The receiving process panics or stops instead of dropping the message. The code analysis found this by reading and found no correct peer of a supported release that sends such a message. The ledger lists upstream issue #316 (open), which treats the unknown command as a deliberate stop, and #3775 and #2448 (closed as out of scope).",
+      "ledger_ids": [
+        "D-44"
+      ]
+    },
+    {
+      "id": "CR-D-45",
+      "title": "macOS and Windows: rare IO setup errors abort the application that creates a client",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/clients/c/tb_client/context.zig:314"
+      ],
+      "summary": "The C client maps two errors of the IO setup and treats all others as `unreachable` (src/clients/c/tb_client/context.zig:311-315). The setup can return more errors: on macOS when the system-wide limit of open files is reached (src/stdx/posix.zig:1079), and on Windows when Winsock reports that it is not ready, busy or of another version (src/stdx/windows.zig:367-369). Creating a client then aborts the host application instead of returning an error. The code analysis found this by reading; Linux is not affected, because clients use epoll there since 0.18.0 (build.zig:247-251). The ledger lists upstream issue #3913 (closed, fixed for Linux in 0.18.0) and PR #3914 (open, not merged).",
+      "ledger_ids": [
+        "D-45"
+      ]
+    },
+    {
+      "id": "CR-D-46",
+      "title": "The Node client crashes when it is loaded in several JavaScript environments",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/clients/node/node.zig:28",
+        "src/clients/node/node.zig:31",
+        "src/clients/node/node.zig:73"
+      ],
+      "summary": "The Node client keeps N-API values in process-wide variables (src/clients/node/node.zig:28 and 31) that are set when the module is loaded (src/clients/node/node.zig:73). If the client is loaded in more than one JavaScript environment, for example in worker threads, values from one environment are used in another. The process then crashes. The code analysis found this by reading; the ledger lists upstream issue #3664 (open) and PR #3905 (open, not merged).",
+      "ledger_ids": [
+        "D-46"
+      ]
+    },
+    {
+      "id": "CR-D-47",
+      "title": "The REPL crashes when the terminal answers its cursor queries out of order",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/repl/terminal.zig:294"
+      ],
+      "summary": "The REPL asks the terminal twice for the cursor position and does not match the replies to the requests (src/repl/terminal.zig:288-306). If the terminal answers the queries out of order, the REPL crashes (src/repl/terminal.zig:294). The code analysis found this by reading; the ledger lists upstream issue #3846 (open) and PR #3929 (open, not merged).",
+      "ledger_ids": [
+        "D-47"
+      ]
+    },
+    {
+      "id": "CR-D-48",
+      "title": "EAGAIN on a data-file write panics the replica, while a read is retried",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/stdx/io/linux.zig:757",
+        "src/storage.zig:449"
+      ],
+      "summary": "On Linux a data-file write that returns EAGAIN is mapped to `WouldBlock` (src/stdx/io/linux.zig:757), and the storage layer then panics with \"impossible write\" (src/storage.zig:449). A read with the same error is retried (src/stdx/io/linux.zig:615-620). A single write that returns EAGAIN therefore stops the replica. The code analysis found this by reading; no file system is known to return EAGAIN for such writes.",
+      "ledger_ids": [
+        "D-48"
+      ]
+    },
+    {
+      "id": "CR-D-49",
+      "title": "The exclusive open of a block device is not retried after a restart",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/stdx/io/linux.zig:1566"
+      ],
+      "summary": "If the data file is a block device, it is opened exclusively and this open is tried only once (src/stdx/io/linux.zig:1566), whereas the lock on the file is retried (src/stdx/io/linux.zig:1590), because io_uring can keep the file of a terminated process open for a moment. The trigger is a restart at which the previous process still holds the device for a moment. The open then fails at once, and so does this start of the replica. The code analysis inferred this from the difference between the two paths and did not execute it.",
+      "ledger_ids": [
+        "D-49"
+      ]
+    },
+    {
+      "id": "CR-D-50",
+      "title": "The message pool is sized for one connection fewer than the message bus uses",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/message_pool.zig:91",
+        "src/message_bus.zig:117"
+      ],
+      "summary": "The message pool of a replica counts one connection fewer (src/message_pool.zig:91) than the message bus, which has an extra connection for an explicit shutdown since 9720e47bc (src/message_bus.zig:117). The trigger is a replica in which every message budget is at its maximum and all connections are in use, including the extra one. The pool could then run out of messages, which stops the process. The code analysis found this by reading and calls it theoretical.",
+      "ledger_ids": [
+        "D-50"
+      ]
+    },
+    {
+      "id": "CR-D-51",
+      "title": "A superblock copy that is repaired at startup is never read back",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/superblock.zig:1398",
+        "src/vsr/superblock.zig:1423"
+      ],
+      "summary": "When a damaged superblock copy is repaired at startup (src/vsr/superblock.zig:1423), the write callback goes straight back to `repair` (src/vsr/superblock.zig:1193-1197), while every other caller reads the copies again (src/vsr/superblock.zig:1199-1201). The branch that expects a verified repair (src/vsr/superblock.zig:1398-1401) is never reached. A repair that fails is therefore not noticed. The code analysis found this by reading; the other copies still form a quorum.",
+      "ledger_ids": [
+        "D-51"
+      ]
+    },
+    {
+      "id": "CR-D-52",
+      "title": "macOS: a failed `F_FULLFSYNC` falls back to a plain `fsync` that can hide the error",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/stdx/io/darwin.zig:1130"
+      ],
+      "summary": "On macOS, if `F_FULLFSYNC` fails, for example with an IO error, the code falls back to a plain `fsync` (src/stdx/io/darwin.zig:1127-1130). The plain `fsync` may succeed and hide the error. Data is then assumed to be durable although it may not be. The code analysis found this by reading; a comment in the code calls the fallback \"of dubious safety\", and the ledger lists it as an acknowledged TODO that is not fixed.",
+      "ledger_ids": [
+        "D-52"
+      ]
+    },
+    {
+      "id": "CR-D-53",
+      "title": "Temporary write errors panic the replica instead of being retried",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/storage.zig:432",
+        "src/storage.zig:433",
+        "src/storage.zig:456"
+      ],
+      "summary": "The storage layer panics when a data-file write returns EIO (src/storage.zig:432), ETIMEDOUT (src/storage.zig:433) or 0 bytes (src/storage.zig:456). Comments at the three places describe cases in which such a result is temporary. A temporary error therefore stops the replica instead of being retried. The code analysis found this by reading and notes that a restart recovers; the ledger lists the comments as acknowledged TODOs that are not fixed.",
+      "ledger_ids": [
+        "D-53"
+      ]
+    },
+    {
+      "id": "CR-D-54",
+      "title": "A replica link stays down when an address changes or only the lower-numbered replica cannot connect",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/message_bus.zig:150",
+        "src/message_bus.zig:335",
+        "src/message_bus.zig:509"
+      ],
+      "summary": "The addresses of all replicas are fixed at the start (src/message_bus.zig:150), and a replica dials only replicas with a higher index (src/message_bus.zig:335 and 509). The trigger is a replica whose address changes, or a pair of replicas of which only the lower-numbered one is unable to open connections. The link between the two is then not re-established until processes are restarted. The code analysis found this by reading; the ledger lists upstream issues #74 and #3925 (closed, not planned).",
+      "ledger_ids": [
+        "D-54"
+      ]
+    },
+    {
+      "id": "CR-D-55",
+      "title": "Windows: a bad sector panics the replica instead of being repaired",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/stdx/io/windows.zig:932",
+        "src/storage.zig:336"
+      ],
+      "summary": "On Windows the device error of a data-file read that hits a bad sector is not mapped and arrives as `error.Unexpected` (src/stdx/io/windows.zig:924-933). The storage layer panics on this error (src/storage.zig:336-351). On Linux the sector is zeroed and repaired from another replica instead. The code analysis found this by reading.",
+      "ledger_ids": [
+        "D-55"
+      ]
+    },
+    {
+      "id": "CR-D-56",
+      "title": "macOS: a network error on `send` is treated as unreachable and aborts the process",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/stdx/io/darwin.zig:726"
+      ],
+      "summary": "On macOS the send path declares network errors such as ENETUNREACH to be `unreachable` (src/stdx/io/darwin.zig:726). If `send` returns such an error, the process aborts instead of closing the connection. The code analysis found this by reading; it is not known whether macOS returns these errors on a connected socket.",
+      "ledger_ids": [
+        "D-56"
+      ]
+    },
+    {
+      "id": "CR-D-57",
+      "title": "Different `--limit-request` values panic the backup with the smaller limit",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/replica.zig:5634"
+      ],
+      "summary": "When a replica executes a `register`, it asserts that the batch size limit chosen by the primary fits into its own request limit (src/vsr/replica.zig:5634-5635). The trigger is a cluster whose replicas run with different `--limit-request` values, in which a client registers through the primary with the larger one. A backup with the smaller limit fails this assertion when it executes the register, and again on every replay. The code analysis found this by reading; it needs a configuration mismatch.",
+      "ledger_ids": [
+        "D-57"
+      ]
+    },
+    {
+      "id": "CR-D-58",
+      "title": "Replicas formatted with different releases diverge at the first checkpoint and panic",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/tigerbeetle/main.zig:297"
+      ],
+      "summary": "`tigerbeetle format` writes the release of the running binary into the root checkpoint (src/tigerbeetle/main.zig:297), and the release is part of the checkpoint id. If the replicas of a new cluster are formatted with different releases, their root checkpoints differ, and nothing compares the releases earlier. Replicas panic once prepares carry the id of the first checkpoint, at op 960 or later in production (src/vsr/replica.zig:2176-2197). The code analysis found this by reading; the cause is the same as in ledger row D-6, but that row concerns another command, `tigerbeetle recover` (src/tigerbeetle/main.zig:643). The ledger lists upstream issue #621 (open) as related: the configuration is not part of the root prepare.",
+      "ledger_ids": [
+        "D-58"
+      ]
+    },
+    {
+      "id": "CR-D-59",
+      "title": "Two unused functions are wrong: `PipelineCache.empty()` is inverted and `ReplicaReformat.done()` would not compile",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vsr/replica.zig:12447",
+        "src/vsr/replica_reformat.zig:78"
+      ],
+      "summary": "`PipelineCache.empty()` returns the opposite of its name: it returns true when it finds an entry (src/vsr/replica.zig:12447). `ReplicaReformat.done()` returns a field that does not exist and would not compile if it were used (src/vsr/replica_reformat.zig:78). There is no trigger at present, because both functions are unused. The code analysis found this by reading.",
+      "ledger_ids": [
+        "D-59"
+      ]
+    },
+    {
+      "id": "CR-D-60",
+      "title": "The simulator may crash while it diagnoses a stuck cluster with torn log entries",
+      "source": "code-review",
+      "scenario": null,
+      "invariant": null,
+      "config": null,
+      "counterexample": null,
+      "affected_code": [
+        "src/vopr.zig:1102"
+      ],
+      "summary": "When the simulator diagnoses a stuck cluster and finds an uncommitted op without any header, it expects that a replica was reformatted and otherwise reaches `unreachable` (src/vopr.zig:1094-1107). The trigger is a power loss that tears the same prepare on a replication quorum (the layouts of ledger rows D-2 and D-3), which can also leave an op that no replica can present. The diagnosis then looks able to crash instead of reporting the result. The code analysis inferred this from the code and made no run; it concerns test code only.",
+      "ledger_ids": [
+        "D-60"
+      ]
+    }
+  ],
+  "ledger_dispositions": [
+    {
+      "id": "D-1",
+      "disposition": "absorbed",
+      "into": "MC-1",
+      "reason": "The counterexample of MC-1 reproduces the row at the same code sites: the invalidated header of a faulty slot is overwritten (src/vsr/journal.zig:1292 and 1574), so the slot is clean after a second restart and the acknowledged op is nacked and truncated."
+    },
+    {
+      "id": "D-2",
+      "disposition": "absorbed",
+      "into": "MC-2",
+      "reason": "The counterexample of MC-2 reproduces the row at the same code sites: queueing an op resets its redundant header (src/vsr/journal.zig:1779), a neighbour's sector write stores it, and recovery gives up on the torn prepare (src/vsr/journal.zig:1455)."
+    },
+    {
+      "id": "D-3",
+      "disposition": "absorbed",
+      "into": "MC-3",
+      "reason": "The counterexample of MC-3 reproduces the row at the same code sites: the torn op lies below the newest intact op, outside the range searched for torn prepares (src/vsr/journal.zig:1391 and 1433), and can be neither served nor nacked."
+    },
+    {
+      "id": "D-4",
+      "disposition": "absorbed",
+      "into": "MC-5",
+      "reason": "The counterexample of MC-5 reproduces the row at the same code sites: a crash between the prepare write and the header write leaves one op in two views (src/vsr/journal.zig:2341); the replica opens in recovering_head and ignores all votes (src/vsr/replica.zig:7085, 6834 and 6907)."
+    },
+    {
+      "id": "D-5",
+      "disposition": "absorbed",
+      "into": "MC-6",
+      "reason": "The counterexample of MC-6 reproduces the row at the same code sites: `recover` picks the client's view + 2 (src/vsr/replica_reformat.zig:173) although the lost replica had jumped further (src/vsr/replica.zig:2701), and its old vote completes a view without a committed op."
+    },
+    {
+      "id": "D-7",
+      "disposition": "absorbed",
+      "into": "MC-7",
+      "reason": "The counterexample of MC-7 reproduces the row at the same code sites: the limit for acknowledgements asks only for the tables (src/vsr/replica.zig:7174 and 10800), so a checkpoint counts as durable while client replies are missing, and the last copy of a reply is lost."
+    },
+    {
+      "id": "D-8",
+      "disposition": "absorbed",
+      "into": "MC-8",
+      "reason": "The counterexample of MC-8 reproduces the row at the same code sites: repair always requests the lowest missing reply (src/vsr/replica.zig:7767), so one reply that nobody can provide blocks all others."
+    },
+    {
+      "id": "D-9",
+      "disposition": "absorbed",
+      "into": "MC-9",
+      "reason": "The counterexample of MC-9 reproduces the row at the same code sites: state sync marks a reply as missing while the same reply is being written (src/vsr/replica.zig:1010), which is the state in which the assertion at src/vsr/client_replies.zig:176 fails."
+    },
+    {
+      "id": "D-10",
+      "disposition": "absorbed",
+      "into": "MC-10",
+      "reason": "The counterexample of MC-10 reproduces the row at the same code sites: a synced replica acknowledges before the checkpoint's own blocks are on its disk (src/vsr/replica.zig:3499, 10804 and 10899) and loses them in a crash."
+    },
+    {
+      "id": "D-13",
+      "disposition": "absorbed",
+      "into": "MC-11",
+      "reason": "The counterexample of MC-11 reproduces the row at the same code sites: a replaced primary evicts a live session (src/vsr/replica.zig:6679), and the client accepts it (src/vsr/client.zig:444) because a backup's reply carried the old view (src/vsr/replica.zig:9021)."
+    },
+    {
+      "id": "D-14",
+      "disposition": "absorbed",
+      "into": "MC-12",
+      "reason": "The counterexample of MC-12 reproduces the row at the same code sites: a replaced primary on the old release evicts an upgraded client as too new (src/vsr/replica.zig:6353; the ping path at src/vsr/replica.zig:6111 is the same defect)."
+    },
+    {
+      "id": "D-15",
+      "disposition": "absorbed",
+      "into": "MC-13",
+      "reason": "The counterexample of MC-13 reproduces the row at the same code sites: a pulse is stamped with the raw clock (src/vsr/replica.zig:3975), because the clock check is skipped for client 0 (src/vsr/replica.zig:1974)."
+    },
+    {
+      "id": "D-16",
+      "disposition": "absorbed",
+      "into": "MC-14",
+      "reason": "The counterexample of MC-14 reproduces the row at the same code sites: acknowledged pulses cancel the abdication and stop its timer (src/vsr/replica.zig:2293 and 2336) while the primary drops all client requests (src/vsr/replica.zig:1980)."
+    },
+    {
+      "id": "D-18",
+      "disposition": "absorbed",
+      "into": "MC-15",
+      "reason": "The counterexample of MC-15 reproduces the row at the same code sites: the abdication timer stops once the prepare has its quorum (src/vsr/replica.zig:2334-2336) although the commit hangs on the primary's disk (src/vsr/replica.zig:4324)."
+    },
+    {
+      "id": "D-19",
+      "disposition": "absorbed",
+      "into": "MC-16",
+      "reason": "The counterexample of MC-16 reproduces the row at the same code sites: requests to the primary are lost while its heartbeats arrive, and nothing starts the abdication timer (src/vsr/replica.zig:2392)."
+    },
+    {
+      "id": "D-20",
+      "disposition": "absorbed",
+      "into": "MC-17",
+      "reason": "The counterexample of MC-17 reproduces the row at the same code sites: only the primary answers get_view (src/vsr/replica.zig:3033 and 6243), so a replica in recovering_head without a link to the primary cannot vote after the primary has failed."
+    },
+    {
+      "id": "D-22",
+      "disposition": "absorbed",
+      "into": "MC-18",
+      "reason": "The counterexample of MC-18 reproduces the row at the same code sites: the announced release of a replica never expires (src/vsr/replica.zig:1869) and is still counted (src/vsr/replica.zig:4032) after that replica has stopped and returned with the old binary."
+    }
+  ]
+}

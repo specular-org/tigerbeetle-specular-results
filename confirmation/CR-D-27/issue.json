@@ -1,0 +1,96 @@
+{
+  "id": "CR-D-27",
+  "title": "aof recover silently loses or alters acknowledged transfers that relied on a pending transfer having expired",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "ReplayClient.replay_message() returns false for every reserved operation before it reaches its own `.pulse => return true` case. A pulse, the operation that expires pending transfers, is reserved operation 4, so `aof recover` never replays it. The recovering replicas do not create pulses either, because pulse_enabled() assumes that the tool replays them. Pending transfers therefore never expire during recovery.",
+  "trigger": "A cluster running with an AOF expires a pending transfer and then accepts a transfer that depends on it: one that spends the released amount, uses the reopened account, or takes its amount from the available balance (balancing_debit). The AOF is then replayed with `aof recover` into a cluster started with --aof-recovery.",
+  "consequence": "The recovered cluster rejects such transfers or records them with a smaller amount, and transfers that build on them fail as well. Clients read missing or altered transfers and wrong posted balances. The tool exits 0 without a warning and `aof debug` prints equal data checksums. The loss is permanent in that cluster: resubmitting a lost transfer returns id_already_failed. The AOF itself is intact.",
+  "sites": [
+    "src/aof.zig:ReplayClient.replay_message",
+    "src/aof.zig:ReplayClient.replay_callback",
+    "src/vsr/replica.zig:pulse_enabled",
+    "src/vsr/message_header.zig:Header.Request.invalid_header"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The AOF is an experimental feature: writing and recovering it needs --experimental, and the user documentation does not cover it.",
+    "The AOF contains a pulse that expired a pending transfer, followed by a transfer whose result depended on that expiry.",
+    "No other mechanism expires pending transfers in recovery mode: pulse_enabled() returns false and the pulse timer is not started.",
+    "The first pulse after the restart into normal mode releases leftover reservations but does not restore missing or altered transfers.",
+    "Allowing pulses through the filter alone is not enough: replicas drop every pulse request that has a client ID, and `aof recover` keeps retrying it (stopped after 15 s, with 11 dropped requests in the replica log).",
+    "Reproduced on release builds of aea893f0 with cluster ID 0, 1-second timeouts and a single-replica source, recovering into 1 and 3 replicas. Other releases (0.15.0 to 0.18.2) were checked by source inspection only.",
+    "No upstream report of this defect was found on 2026-12-24."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/aof.zig",
+      "start": "            pub fn replay(self: *ReplayClient, iterator: *Iterator) !void {",
+      "end": "            fn register_callback("
+    },
+    {
+      "root": "source",
+      "path": "src/constants.zig",
+      "start": "pub const vsr_operations_reserved: u8 = 128;",
+      "end": "pub const vsr_operations_reserved: u8 = 128;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "    /// The value 4 is reserved for pulse request.",
+      "end": "    pulse = 4,"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "    pub fn vsr_reserved(self: Operation) bool {",
+      "end": "        return @intFromEnum(self) < constants.vsr_operations_reserved;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn pulse_enabled(self: *const Replica) bool {",
+      "end": "        fn send_request_pulse_to_self(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/message_header.zig",
+      "start": "                .pulse => {",
+      "end": "                    if (self.size != @sizeOf(Header)) return \"pulse: size != @sizeOf(Header)\";"
+    },
+    {
+      "root": "source",
+      "path": "src/state_machine.zig",
+      "start": "        fn transient_error(",
+      "end": "        // Accounts that do not fit in the response are omitted."
+    },
+    {
+      "root": "source",
+      "path": "src/state_machine.zig",
+      "start": "        fn create_transfer(",
+      "end": "            if (dr_account.debits_exceed_credits(amount_actual)) return .exceeds_credits;"
+    },
+    {
+      "root": "source",
+      "path": "src/state_machine.zig",
+      "start": "        fn execute_pulse(self: *StateMachine, timestamp: u64) usize {",
+      "end": "        pub fn forest_options(options: Options) Forest.GroovesOptions {"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-27/investigation.md",
+    "repro/test_bugCR-D-27_aof_recover_skips_expiry.py",
+    "confirmation/CR-D-27/logs/base.log",
+    "confirmation/CR-D-27/logs/base-3replicas.log",
+    "confirmation/CR-D-27/logs/fix-1replica.log",
+    "confirmation/CR-D-27/logs/fix-3replicas.log",
+    "confirmation/CR-D-27/logs/filter-only.log",
+    "confirmation/CR-D-27/logs/same-log.log",
+    "confirmation/CR-D-27/logs/fix-unit-tests.log",
+    "confirmation/CR-D-27/check_same_log.py",
+    "confirmation/CR-D-27/fix-full.patch",
+    "confirmation/CR-D-27/fix-naive.patch"
+  ]
+}

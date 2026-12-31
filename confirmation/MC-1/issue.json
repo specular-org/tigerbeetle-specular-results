@@ -1,0 +1,99 @@
+{
+  "id": "MC-1",
+  "title": "After two restarts a replica forgets that it lost a prepare and nacks it; an acknowledged transfer is truncated",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "recover_slot marks the redundant header of a faulty slot as invalid (checksum 0), but recover_slots then copies journal.headers over all of headers_redundant. The next write of that header sector stores a valid reserved header for the faulty slot, so the following recovery classifies the slot as clean (@L nil, or @G fix with the op of the previous log cycle).",
+  "trigger": "R=3. A backup acknowledges op X but its disk loses the prepare write (one storage fault). It crashes, restarts (a neighbouring header is written, for example by recover_fix), and restarts again before a replica that has X is reachable. A view change with the replica that never received X follows.",
+  "consequence": "The backup nacks an op that it has acknowledged. Two nacks truncate the committed op: transfers for which clients received `created` are gone on all replicas. A primary that had committed them and was only partitioned aborts on an assertion when it returns.",
+  "sites": [
+    "src/vsr/journal.zig:1292",
+    "src/vsr/journal.zig:1574",
+    "src/vsr/journal.zig:1690",
+    "src/vsr/journal.zig:2154",
+    "src/vsr/replica.zig:8878"
+  ],
+  "actions": [
+    "MCCrash",
+    "MCRestart",
+    "MCRecoverFix",
+    "MCJumpView",
+    "MCOnJoinViewQuorum"
+  ],
+  "invariants": [
+    "CommittedOpSurvives"
+  ],
+  "premises": [
+    "One lost or misdirected prepare write at one replica is inside the documented storage fault model (docs/concepts/safety.md, comments on cases @K and @N in src/vsr/journal.zig).",
+    "The op is in the last pipeline of the crashed backup: no intact header on that backup has commit >= X, otherwise the view change does not truncate it.",
+    "No replica that has the op is reachable between the first restart of the backup and the view change after its second restart; otherwise the op is repaired.",
+    "Some header of the same 16-header sector is written between the two recoveries (recover_fix or any later prepare)."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn recover_slots(journal: *Journal) void {",
+      "end": "        pub fn remove_entries_from(journal: *Journal, op_min: u64) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn write_prepare_header(write: *Journal.Write) void {",
+      "end": "        fn write_prepare_on_write_header(write: *Journal.Write) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn header_sector(",
+      "end": "        const Writing = enum {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "const recovery_cases = table: {",
+      "end": "const Case = struct {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_join_view(self: *Replica) void {",
+      "end": "        fn send_eviction_message_to_client("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "    fn commit_max(jv_quorum: JVQuorumMessages) u64 {",
+      "end": "    const HeaderIterator = struct {"
+    },
+    {
+      "root": "work",
+      "path": "spec/base.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/Schedules.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_wal_recovery_committed.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-1/investigation.md",
+    "repro/test_bugMC-1_committed_transfer_lost.py",
+    "confirmation/MC-1/run/final1.out",
+    "confirmation/MC-1/run/final2.out",
+    "confirmation/MC-1/run/hdd2.out",
+    "spec/output/MC_hunt_wal_recovery_committed.bfs1.out",
+    "confirmation/MC-1/fix.patch",
+    "confirmation/MC-1/run/fix/unit_without_fix.out",
+    "confirmation/MC-1/run/fix/unit_with_fix.out",
+    "confirmation/MC-1/run/fix/unit_cluster_with_fix.out",
+    "confirmation/MC-1/run/fix/e2e_fixed.out"
+  ]
+}

@@ -1,0 +1,65 @@
+  tigerbeetle: candidates.json present and valid — skipping consolidate
+Parallel confirmation: tigerbeetle — 61 findings, debate=OFF, max_parallel=4
+  [MC-3] cached REPRODUCED — skip (idempotent)
+  [MC-2] cached REPRODUCED — skip (idempotent)
+  [MC-4] cached REPRODUCED — skip (idempotent)
+  [MC-1] cached REPRODUCED — skip (idempotent)
+  [MC-6] cached REPRODUCED — skip (idempotent)
+  [MC-5] cached REPRODUCED — skip (idempotent)
+  [MC-7] cached REPRODUCED — skip (idempotent)
+  [MC-9] cached REPRODUCED — skip (idempotent)
+  [MC-8] cached REPRODUCED — skip (idempotent)
+  [MC-11] cached REPRODUCED — skip (idempotent)
+  [MC-10] cached REPRODUCED — skip (idempotent)
+  [MC-12] cached REPRODUCED — skip (idempotent)
+  [MC-14] cached REPRODUCED — skip (idempotent)
+  [MC-15] cached REPRODUCED — skip (idempotent)
+  [MC-17] cached REPRODUCED — skip (idempotent)
+  [MC-16] cached REPRODUCED — skip (idempotent)
+  [MC-18] cached REPRODUCED — skip (idempotent)
+  [MC-13] cached REPRODUCED — skip (idempotent)
+  [CR-D-6] cached REPRODUCED — skip (idempotent)
+  [CR-D-17] cached REPRODUCED — skip (idempotent)
+  [CR-D-11] cached REPRODUCED — skip (idempotent)
+  [CR-D-23] cached DROPPED — skip (idempotent)
+  [CR-D-12] cached REPRODUCED — skip (idempotent)
+  [CR-D-25] cached REPRODUCED — skip (idempotent)
+  [CR-D-21] cached REPRODUCED — skip (idempotent)
+  [CR-D-24] cached DROPPED — skip (idempotent)
+  [CR-D-28] cached REPRODUCED — skip (idempotent)
+  [CR-D-27] cached REPRODUCED — skip (idempotent)
+  [CR-D-30] cached REPRODUCED — skip (idempotent)
+  [CR-D-29] cached REPRODUCED — skip (idempotent)
+  [CR-D-26] cached DROPPED — skip (idempotent)
+  [CR-D-31] cached REPRODUCED — skip (idempotent)
+  [CR-D-33] cached REPRODUCED — skip (idempotent)
+  [CR-D-34] cached REPRODUCED — skip (idempotent)
+  [CR-D-35] cached REPRODUCED — skip (idempotent)
+  [CR-D-32] cached REPRODUCED — skip (idempotent)
+  [CR-D-38] cached REPRODUCED — skip (idempotent)
+  [CR-D-37] cached REPRODUCED — skip (idempotent)
+  [CR-D-41] cached DROPPED — skip (idempotent)
+  [CR-D-40] cached DROPPED — skip (idempotent)
+  [CR-D-36] cached REPRODUCED — skip (idempotent)
+  [CR-D-42] cached DROPPED — skip (idempotent)
+  [CR-D-39] cached REPRODUCED — skip (idempotent)
+  [CR-D-44] cached REPRODUCED — skip (idempotent)
+  [CR-D-43] cached REPRODUCED — skip (idempotent)
+  [CR-D-47] cached DROPPED — skip (idempotent)
+  [CR-D-49] cached REPRODUCED — skip (idempotent)
+  [CR-D-45] cached DROPPED — skip (idempotent)
+  [CR-D-48] cached DROPPED — skip (idempotent)
+  [CR-D-46] cached DROPPED — skip (idempotent)
+  [CR-D-53] cached REPRODUCED — skip (idempotent)
+  [CR-D-51] A: REPRODUCED (debate off) — verdict final
+  [CR-D-52] A: ENV_LIMITED (debate off) — verdict final
+  [CR-D-54] A: REPRODUCED (debate off) — verdict final
+  [CR-D-57] A: FALSE POSITIVE (dismissal) — no debate
+  [CR-D-55] A: REPRODUCED (debate off) — verdict final
+  [CR-D-59] A: FALSE POSITIVE (dismissal) — no debate
+  [CR-D-56] A: REPRODUCED (debate off) — verdict final
+  [CR-D-58] A: REPRODUCED (debate off) — verdict final
+  [CR-D-50] A: REPRODUCED (debate off) — verdict final
+  [CR-D-60] A: REPRODUCED (debate off) — verdict final
+
+Wrote /mnt/run/specular-home/runs/tigerbeetle-opus56/tigerbeetle/.specular-output/confirmed-bugs.md  (61 findings, 48 reproduced)

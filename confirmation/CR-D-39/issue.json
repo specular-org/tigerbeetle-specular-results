@@ -1,0 +1,74 @@
+{
+  "id": "CR-D-39",
+  "title": "The simulator reports a stuck cluster as PASSED when it takes a client reply for lost that the core replicas still have",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "core_missing_reply() looks for the checksum of the reply as it was sent, and only in the client_replies zone. Header-only replies are never stored in that zone (they live in the client sessions trailer), and a reply first sent after a view change carries a rewritten view and checksum that the stored copy does not have. Both are taken for lost.",
+  "trigger": "The simulated replica code has a liveness bug that stalls the core, and the last reply of some client is header-only or was first sent after a view change. No other excuse in cluster_recoverable() applies.",
+  "consequence": "cluster_recoverable() returns false, main() prints PASSED and exits 0 for a cluster that is stuck for good. CI, fuzzing automation and developers record the seed as passing, so this seed does not report the liveness bug.",
+  "sites": [
+    "src/vopr.zig:core_missing_reply",
+    "src/vopr.zig:cluster_recoverable",
+    "src/vopr.zig:main"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The simulator runs in its default mode (not --lite, not --performance), where a cluster that does not converge is judged by cluster_recoverable().",
+    "The replica code under test contains a liveness bug. No such bug is known at the pinned revision; upstream commit c28765b29 has a real one, fixed by the next commit 7830e769e.",
+    "Replies are written long before the verdict, because the rule is only applied after ticks_max_convergence (10 million) idle ticks.",
+    "Header.Reply.context identifies a reply independently of the view it was sent in."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vopr.zig",
+      "start": "    pub fn core_missing_reply(simulator: *const Simulator) ?vsr.Header.Reply {",
+      "end": "    /// The cluster was unable to upgrade because one or more of its reformat clients were evicted."
+    },
+    {
+      "root": "source",
+      "path": "src/vopr.zig",
+      "start": "    pub fn cluster_recoverable(simulator: *Simulator, gpa: std.mem.Allocator) !bool {",
+      "end": "    /// * Restart any core replicas that are down at the moment"
+    },
+    {
+      "root": "source",
+      "path": "src/vopr.zig",
+      "start": "        if (simulator.pending()) |reason| {",
+      "end": "    log.info(\"\\n          PASSED ({} ticks)\", .{tick_total});"
+    },
+    {
+      "root": "source",
+      "path": "src/testing/cluster/state_checker.zig",
+      "start": "        pub fn on_message(state_checker: *StateChecker, message: *const Message) void {",
+      "end": "        /// Verify that the cluster has advanced since the replica was lost."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_reply_message_to_client(self: *Replica, reply: *Message.Reply) void {",
+      "end": "        fn send_header_to_client(self: *Replica, client: u128, header: Header) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn client_table_entry_update(self: *Replica, reply: *Message.Reply) void {",
+      "end": "        /// Construct a View message, including attached headers from the current log_view."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client_replies.zig",
+      "start": "//! Store the latest reply to every active client session.",
+      "end": "//! If the same reply is corrupted by all replicas, the cluster is still available."
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-39/investigation.md",
+    "confirmation/CR-D-39/results.md",
+    "confirmation/CR-D-39/logs/repro_final.log",
+    "confirmation/CR-D-39/logs/hits.txt",
+    "confirmation/CR-D-39/suggested_fix.patch",
+    "repro/test_bugCR-D-39_false_lost_reply.sh"
+  ]
+}

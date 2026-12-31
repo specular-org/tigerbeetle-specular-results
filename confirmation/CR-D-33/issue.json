@@ -1,0 +1,81 @@
+{
+  "id": "CR-D-33",
+  "title": "tb_client_deinit hangs forever when a client is closed while its IO thread is picking up a request",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "Signal.on_event() loads `listening` before it consumes the notification. If Signal.stop() runs between these two steps, it clears `listening` but doesn't notify again, because the state is still `notified`. The IO thread then acts on the old value, returns to `waiting`, and never learns that it should stop.",
+  "trigger": "An application closes a client while the IO thread is waking up for a batch that was submitted roughly 10 to 20 microseconds earlier, by the same or another thread. No fault, configuration or server is needed.",
+  "consequence": "tb_client_deinit() blocks in thread.join() forever, and with it close() of the language clients. The outstanding batch never gets its callback, although the documented result is TB_BATCH_CLIENT_CLOSED. Only killing the process ends the hang.",
+  "sites": [
+    "src/clients/c/tb_client/signal.zig:Signal.on_event",
+    "src/clients/c/tb_client/signal.zig:Signal.stop",
+    "src/clients/c/tb_client/signal.zig:Signal.notify",
+    "src/clients/c/tb_client/context.zig:vtable_deinit_fn"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The loop of the IO thread ends only when Signal.status() is `shutdown_completed`, and only on_event() sets that state.",
+    "After ClientInterface.deinit() has cleared the context, nothing calls Signal.notify() again: submits return Closed, and the callback returns early once the client is stopping.",
+    "vtable_deinit_fn() joins the IO thread without a timeout.",
+    "Closing a client with outstanding batches is allowed by the documentation in tb_client.h.",
+    "Measured on x86_64 Linux with 0.18.2 and commit aea893f02. Other platforms and older releases were not run."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/signal.zig",
+      "start": "    pub fn stop(self: *Signal) void {",
+      "end": "            .shutdown => unreachable, // Shutdown is a final state."
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/context.zig",
+      "start": "    pub fn deinit(interface: *ClientInterface) ClientError!void {",
+      "end": "        interface.vtable.ptr.deinit_fn(context);"
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/context.zig",
+      "start": "            while (self.signal.status() != .shutdown_completed) {",
+      "end": "            // The submitted queue is no longer accessible to user threads,"
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/context.zig",
+      "start": "        fn signal_notify_callback(signal: *Signal) void {",
+      "end": "        fn client_register_callback(user_data: u128, result: *const vsr.RegisterResult) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/context.zig",
+      "start": "        fn vtable_submit_fn(context: *anyopaque, batch_extern: *Batch.Extern) void {",
+      "end": "        fn vtable_init_parameters_fn(context: *anyopaque, out_parameters: *InitParameters) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client.h",
+      "start": "// Closes the client, causing any previously submitted batches to be completed with",
+      "end": "// Registers or unregisters the application log callback."
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-33/investigation.md",
+    "confirmation/CR-D-33/fix.patch",
+    "confirmation/CR-D-33/fuzz.patch",
+    "confirmation/CR-D-33/logs/measured-batches.txt",
+    "confirmation/CR-D-33/logs/final-official-0.18.2.log",
+    "confirmation/CR-D-33/logs/final-pinned-public-api.log",
+    "confirmation/CR-D-33/logs/final-pinned-timing.log",
+    "confirmation/CR-D-33/logs/final-fixed-public-api.log",
+    "confirmation/CR-D-33/logs/final-fixed-timing.log",
+    "confirmation/CR-D-33/logs/java-client-official-1.log",
+    "confirmation/CR-D-33/logs/java-client-official-2.log",
+    "confirmation/CR-D-33/logs/natural-hang-stack.log",
+    "confirmation/CR-D-33/logs/fuzzer-runs.txt",
+    "repro/test_bugCR-D-33_close_hang.c",
+    "repro/test_bugCR-D-33_close_hang.py",
+    "repro/test_bugCR-D-33_python_client.py",
+    "repro/test_bugCR-D-33_JavaClient.java"
+  ]
+}

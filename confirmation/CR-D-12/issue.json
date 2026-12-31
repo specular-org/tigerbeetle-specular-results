@@ -1,0 +1,112 @@
+{
+  "id": "CR-D-12",
+  "title": "A replica that state-syncs to a checkpoint whose op is also its newest logged op panics on every later start",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "When the newest logged op equals the checkpoint op, torn_prepares asserts that op_prepare_max and the checkpoint op share a WAL slot. That needs 2 * pipeline_prepare_queue_max to be a multiple of lsm_compaction_ops, which holds for the test constants (op_prepare_max = checkpoint + 32 with 32 slots) but not for production (checkpoint + 1008 with 1024 slots), so the assertion always fails there.",
+  "trigger": "A replica has logged and committed exactly up to a checkpoint op (959, 1919, ...), loses contact while the others commit at least 41 more ops but not the next checkpoint, and state-syncs to that checkpoint when it returns. It then restarts before it logs a newer op: by itself if the checkpoint belongs to a newer release (upgrade), otherwise through a crash or restart within the window (0.24 to 0.48 s measured on an idle cluster).",
+  "consequence": "Every start of that replica panics at src/vsr/journal.zig:1395 and leaves the data file unchanged, so the replica stays down until its data file is replaced (tigerbeetle recover). A three-replica cluster then has no spare: when a second replica stops, clients get no answer.",
+  "sites": [
+    "src/vsr/journal.zig:torn_prepares",
+    "src/vsr.zig:Checkpoint.prepare_max_for_checkpoint",
+    "src/vsr/replica.zig:sync_superblock_update_finish"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Production constants: journal_slot_count 1024, lsm_compaction_ops 32, pipeline_prepare_queue_max 8.",
+    "The release build keeps assertions enabled (ReleaseSafe).",
+    "State sync installs the checkpoint in the superblock without writing the WAL, and nothing between the start command and torn_prepares handles op_max == op_checkpoint.",
+    "The replica had committed the checkpoint op before it lost contact; otherwise committing it counts as progress and the replica repairs its log instead of syncing.",
+    "Without an upgrade the cluster must be quiet when the replica returns: a newer prepare logged first avoids the state. With an upgrade this is not needed.",
+    "Reproduced on unmodified binaries: the official releases 0.18.1 to 0.18.2 and a production-configuration build of aea893f0298328321d57015d84717082358c2d2d."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn torn_prepares(",
+      "end": "            return torn_slots;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn recover_slots(journal: *Journal) void {",
+      "end": "            const torn_prepares_ = journal.torn_prepares(&cases);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "    pub fn checkpoint_after(checkpoint: u64) u64 {",
+      "end": "    pub fn valid(op: u64) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/config.zig",
+      "start": "    pipeline_prepare_queue_max: u32 = 8,",
+      "end": "    lsm_compaction_ops: comptime_int = 32,"
+    },
+    {
+      "root": "source",
+      "path": "src/constants.zig",
+      "start": "pub const vsr_checkpoint_ops = journal_slot_count -",
+      "end": "    lsm_compaction_ops * stdx.div_ceil(pipeline_prepare_queue_max * 2, lsm_compaction_ops);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        pub fn op_prepare_max(self: *const Replica) u64 {",
+      "end": "        fn op_prepare_max_sync(self: *const Replica) u64 {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_view_set_checkpoint(self: *Replica, message: *Message.View) bool {",
+      "end": "        fn on_view_set_journal(self: *Replica, message: *const Message.View) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_repair_sync_timeout(self: *Replica) void {",
+      "end": "        fn on_grid_repair_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn repair_stuck(self: *const Replica) bool {",
+      "end": "            return (stuck_header or stuck_prepare or stuck_grid);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn sync_superblock_update_finish(self: *Replica) void {",
+      "end": "            assert(self.commit_min == self.op_checkpoint());"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn release_transition(self: *Replica, source: SourceLocation) void {",
+      "end": "            self.multiversion.release_execute(release_target);"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-12/investigation.md",
+    "repro/test_bugCR-D-12_sync_head_checkpoint.py",
+    "confirmation/CR-D-12/logs/final_crash.out",
+    "confirmation/CR-D-12/logs/final_upgrade_a.out",
+    "confirmation/CR-D-12/logs/final_upgrade_b.out",
+    "confirmation/CR-D-12/logs/upgrade_a.out",
+    "confirmation/CR-D-12/logs/upgrade_b.out",
+    "confirmation/CR-D-12/logs/upgrade_keep.out",
+    "confirmation/CR-D-12/logs/upgrade_control.out",
+    "confirmation/CR-D-12/logs/random.out",
+    "confirmation/CR-D-12/logs/official.out",
+    "confirmation/CR-D-12/logs/client.out",
+    "confirmation/CR-D-12/logs/timed.out",
+    "confirmation/CR-D-12/logs/load.out",
+    "confirmation/CR-D-12/logs/load2.out",
+    "confirmation/CR-D-12/logs/debug_trace.txt",
+    "confirmation/CR-D-12/logs/debug_trace_upgrade.txt",
+    "confirmation/CR-D-12/logs/exploration.txt"
+  ]
+}

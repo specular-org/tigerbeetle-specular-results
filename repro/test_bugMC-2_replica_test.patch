@@ -1,0 +1,210 @@
+diff --git a/src/vsr/replica_test.zig b/src/vsr/replica_test.zig
+index ac5ce9463..20e82705c 100644
+--- a/src/vsr/replica_test.zig
++++ b/src/vsr/replica_test.zig
+@@ -78,6 +78,8 @@ test "Cluster: recovery: WAL prepare corruption (R=3, corrupt right of head)" {
+ 
+     var c = t.clients(.{});
+     t.replica(.R_).stop();
++    // With a valid redundant header the prepare would be torn, and truncated.
++    t.replica(.R0).corrupt(.{ .wal_header = 2 });
+     t.replica(.R0).corrupt(.{ .wal_prepare = 2 });
+ 
+     // 2/3 can't commit when 1/2 is status=recovering_head.
+@@ -326,6 +328,86 @@ test "Cluster: recovery: recovering head: idle cluster" {
+     try expectEqual(b.op_head(), 2);
+ }
+ 
++test "Cluster: recovery: power loss, torn prepare in a new log (R=1)" {
++    try test_power_loss_torn_prepare(.{ .replica_count = 1, .op_torn = 10 });
++}
++
++test "Cluster: recovery: power loss, torn prepare in a new log (R=3)" {
++    try test_power_loss_torn_prepare(.{ .replica_count = 3, .op_torn = 10 });
++}
++
++test "Cluster: recovery: power loss, torn prepare next to a written one (R=1)" {
++    // The log has wrapped, so the slot of the torn prepare has held another prepare before.
++    try test_power_loss_torn_prepare(.{ .replica_count = 1, .op_torn = slot_count + 10 });
++}
++
++test "Cluster: recovery: power loss, torn prepare next to a written one (R=3)" {
++    try test_power_loss_torn_prepare(.{ .replica_count = 3, .op_torn = slot_count + 10 });
++}
++
++/// The power fails while all replicas are writing the prepare of the newest op. The op before it
++/// has just been written, and the headers of both lie in the same sector. The newest op is torn
++/// everywhere, but nobody has acknowledged it, so the replicas can truncate it and go on.
++fn test_power_loss_torn_prepare(options: struct { replica_count: u8, op_torn: u64 }) !void {
++    const t = try TestContext.init(.{
++        .replica_count = options.replica_count,
++        .client_count = 2,
++    });
++    defer t.deinit();
++
++    const op_torn = options.op_torn;
++    var c = t.clients(.{});
++    try c.request(op_torn - 2, op_torn - 2);
++
++    // Nothing is written until both ops are queued.
++    c.enqueue(op_torn);
++    while (for (t.cluster.replicas) |*replica| {
++        if (replica.op < op_torn) break true;
++    } else false) {
++        _ = t.replica(.R_).delay_wal_prepare(op_torn - 1);
++        _ = t.replica(.R_).delay_wal_prepare(op_torn);
++        c.send();
++        _ = t.tick();
++    }
++    // Then only the newest op is held back.
++    while (!t.replica(.R_).delay_wal_prepare(op_torn) or
++        for (t.cluster.replicas) |*replica| {
++            if (replica.journal.dirty.count > 1) break true;
++        } else false)
++    {
++        _ = t.tick();
++    }
++    t.replica(.R_).power_loss();
++    try t.replica(.R_).open();
++
++    try c.request(op_torn + 2, op_torn + 2);
++    try expectEqual(t.replica(.R_).commit(), op_torn + 2);
++}
++
++test "Cluster: recovery: power loss under load (R=3)" {
++    // The power fails at random times and tears the prepares that are being written. No replica has
++    // lost anything that it acknowledged, so the cluster must always come back.
++    for (0..4) |seed| {
++        const t = try TestContext.init(.{ .replica_count = 3, .seed = seed });
++        defer t.deinit();
++
++        var prng = stdx.PRNG.from_seed(seed);
++        var c = t.clients(.{});
++        try c.request(slot_count, slot_count);
++
++        for (0..4) |_| {
++            c.enqueue(c.requests + slot_count);
++            for (0..prng.range_inclusive(u32, 1, 200)) |_| {
++                c.send();
++                _ = t.tick();
++            }
++            t.replica(.R_).power_loss();
++            try t.replica(.R_).open();
++            try c.request(c.requests, c.requests);
++        }
++    }
++}
++
+ test "Cluster: recovery: reformat unrecoverable replica" {
+     for ([_]u64{
+         // The cluster is still within the first checkpoint.
+@@ -2453,6 +2535,39 @@ const TestReplicas = struct {
+         }
+     }
+ 
++    /// Like stop(), but the prepares that are being written are torn. All other writes to the WAL
++    /// are not larger than a sector, so they take place either completely or not at all.
++    pub fn power_loss(t: *const TestReplicas) void {
++        for (t.replicas.const_slice()) |r| {
++            for (t.cluster.storages[r].writes.items) |write| {
++                if (write.zone != .wal_prepares) continue;
++                const sector = @divExact(write.zone.offset(write.offset), constants.sector_size);
++                t.cluster.storages[r].faults.set(sector);
++            }
++        }
++        t.stop();
++    }
++
++    /// Postpone the pending write of a prepare by a tick, on every replica that is writing it.
++    /// Returns whether all of them are.
++    pub fn delay_wal_prepare(t: *const TestReplicas, op: u64) bool {
++        const offset = (op % slot_count) * constants.message_size_max;
++        var all = true;
++        for (t.replicas.const_slice()) |r| {
++            const writes = &t.cluster.storages[r].writes;
++            const write_index = for (writes.items, 0..) |write, i| {
++                if (write.zone == .wal_prepares and write.offset == offset) break i;
++            } else {
++                all = false;
++                continue;
++            };
++            const write = writes.pop_index(write_index).?;
++            write.ready_at = write.ready_at.add(.ms(constants.tick_ms));
++            writes.push(write);
++        }
++        return all;
++    }
++
+     pub fn open(t: *const TestReplicas) !void {
+         for (t.replicas.const_slice()) |r| {
+             log.info("{}: restart replica", .{r});
+@@ -2852,6 +2967,19 @@ const TestClients = struct {
+     requests: usize = 0,
+ 
+     pub fn request(t: *TestClients, requests: usize, expect_replies: usize) !void {
++        t.enqueue(requests);
++
++        const tick_max = 3_000;
++        var tick: usize = 0;
++        while (tick < tick_max) : (tick += 1) {
++            if (t.context.tick()) tick = 0;
++            t.send();
++        }
++        try std.testing.expectEqual(t.replies(), expect_replies);
++    }
++
++    /// Give the clients more to do, `requests` in total.
++    pub fn enqueue(t: *TestClients, requests: usize) void {
+         assert(t.requests <= requests);
+         defer assert(t.requests == requests);
+ 
+@@ -2862,32 +2990,28 @@ const TestClients = struct {
+                 t.requests += 1;
+             }
+         }
++    }
+ 
+-        const tick_max = 3_000;
+-        var tick: usize = 0;
+-        while (tick < tick_max) : (tick += 1) {
+-            if (t.context.tick()) tick = 0;
+-
+-            for (t.clients.const_slice()) |c| {
+-                if (t.cluster.clients[c]) |*client| {
+-                    if (client.request_inflight == null and
+-                        t.context.client_requests[c] > client.request_number)
+-                    {
+-                        if (client.request_number == 0) {
+-                            t.cluster.register(c);
+-                        } else {
+-                            const message = client.get_message();
+-                            errdefer client.release_message(message);
+-
+-                            const body_size = 123;
+-                            @memset(message.buffer[@sizeOf(vsr.Header)..][0..body_size], 42);
+-                            t.cluster.request(c, .echo, message, body_size);
+-                        }
++    /// Let every idle client send its next request.
++    pub fn send(t: *TestClients) void {
++        for (t.clients.const_slice()) |c| {
++            if (t.cluster.clients[c]) |*client| {
++                if (client.request_inflight == null and
++                    t.context.client_requests[c] > client.request_number)
++                {
++                    if (client.request_number == 0) {
++                        t.cluster.register(c);
++                    } else {
++                        const message = client.get_message();
++                        errdefer client.release_message(message);
++
++                        const body_size = 123;
++                        @memset(message.buffer[@sizeOf(vsr.Header)..][0..body_size], 42);
++                        t.cluster.request(c, .echo, message, body_size);
+                     }
+                 }
+             }
+         }
+-        try std.testing.expectEqual(t.replies(), expect_replies);
+     }
+ 
+     pub fn replies(t: *const TestClients) usize {

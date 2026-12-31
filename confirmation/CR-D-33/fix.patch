@@ -1,0 +1,48 @@
+--- a/src/clients/c/tb_client/signal.zig
++++ b/src/clients/c/tb_client/signal.zig
+@@ -52,7 +52,9 @@
+     /// The caller must continue processing `IO.run()` until `state() == .stopped`.
+     /// Safe to call from multiple threads.
+     pub fn stop(self: *Signal) void {
+-        const listening = self.listening.swap(false, .release);
++        // `seq_cst`: either `notify()` below finds that the pending notification was already
++        // consumed, or `on_event()` finds that `listening` was cleared.
++        const listening = self.listening.swap(false, .seq_cst);
+         if (listening) {
+             self.notify();
+         }
+@@ -92,8 +94,8 @@
+         while (self.event_state.cmpxchgStrong(
+             state,
+             .notified,
+-            .release,
+-            .acquire,
++            .seq_cst,
++            .seq_cst,
+         )) |state_actual| {
+             switch (state_actual) {
+                 .waiting, .running => state = state_actual, // Try again.
+@@ -129,16 +131,20 @@
+ 
+     fn on_event(completion: *IO.Completion) void {
+         const self: *Signal = @fieldParentPtr("completion", completion);
+-        const listening: bool = self.listening.load(.acquire);
++        // Consume the notification before reading `listening`. A concurrent `stop()` that finds
++        // the state still `notified` doesn't notify again, so this load must come after it.
+         const state = self.event_state.cmpxchgStrong(
+             .notified,
+-            if (listening) .running else .shutdown,
+-            .release,
++            .running,
++            .seq_cst,
+             .acquire,
+         ) orelse {
++            const listening: bool = self.listening.load(.seq_cst);
+             if (listening) {
+                 (self.on_signal_fn)(self);
+                 self.wait();
++            } else {
++                self.event_state.store(.shutdown, .release);
+             }
+             return;
+         };

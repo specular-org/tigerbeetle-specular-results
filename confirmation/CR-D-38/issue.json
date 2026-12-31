@@ -1,0 +1,52 @@
+{
+  "id": "CR-D-38",
+  "title": "Lost prepares are resent only every 620 ms on a fast network if the primary reaches just enough replicas for a quorum",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "Clock.round_trip_time_median_ns leaves out the replica itself but compares the number of samples with the replication quorum, which includes it. With quorum - 1 other replicas it always returns null, so prepare_timeout keeps the default round-trip time of 300 ms.",
+  "trigger": "The primary's process has heard from only quorum - 1 other replicas since it started (2 of 2, 2 of 3 or 3 of 5 replicas running), and prepares or their prepare_ok messages are lost: a short interruption of the connection, or full send queues under load.",
+  "consequence": "The primary resends the lost prepares one at a time, about 620 ms apart instead of 40 ms. All clients in the pipeline wait: 4.3 to 5.4 s instead of 0.3 to 1.1 s after an interruption of 150 ms. Without any fault, a benchmark on two replicas loses 29 to 44 % of its throughput. No data is lost.",
+  "sites": [
+    "src/vsr/clock.zig:round_trip_time_median_ns",
+    "src/vsr/replica.zig:on_pong",
+    "src/vsr/replica.zig:on_prepare_timeout"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The clock is created with quorum = quorum_replication, which counts the primary.",
+    "on_pong is the only caller that sets the round-trip time of prepare_timeout.",
+    "on_prepare_timeout resends only the first prepare without a quorum, after backoff().",
+    "A backup asks for prepares missing near the head of its log only on every 50th repair timeout, about every 5 s. This rescues some runs under constant load, but not after an interruption.",
+    "After an outage of about 2 s or more, the exponential backoff dominates the delay with or without this defect."
+  ],
+  "dependencies": [
+    {"root": "source", "path": "src/vsr/clock.zig", "start": "pub fn round_trip_time_median_ns(self: *const Clock) ?u64 {", "end": "pub fn tick(self: *Clock) void {"},
+    {"root": "source", "path": "src/vsr.zig", "start": "    pub fn backoff(self: *Timeout, prng: *stdx.PRNG) void {", "end": "    pub fn start(self: *Timeout) void {"},
+    {"root": "source", "path": "src/vsr.zig", "start": "pub fn quorums(replica_count: u8) struct {", "end": "test \"quorums\" {"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "            self.clock = try Clock.init(", "end": "            errdefer self.clock.deinit(allocator);"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn on_pong(self: *Replica, message: *const Message.Pong) void {", "end": "        /// Pings are used by clients to learn about the current view."},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn on_prepare_timeout(self: *Replica) void {", "end": "        fn on_primary_abdicate_timeout(self: *Replica) void {"},
+    {"root": "source", "path": "src/constants.zig", "start": "pub const rtt_ticks = config.process.rtt.to_ms() / tick_ms;", "end": "pub const rtt_multiple = 2;"}
+  ],
+  "evidence": [
+    "confirmation/CR-D-38/investigation.md",
+    "repro/test_bugCR-D-38_rtt_never_measured.py",
+    "confirmation/CR-D-38/logs/final_stock.txt",
+    "confirmation/CR-D-38/logs/final_stock_2.txt",
+    "confirmation/CR-D-38/logs/final_fixed.txt",
+    "confirmation/CR-D-38/logs/faults_2.txt",
+    "confirmation/CR-D-38/logs/fixed_faults.txt",
+    "confirmation/CR-D-38/logs/load_1.txt",
+    "confirmation/CR-D-38/logs/load_2.txt",
+    "confirmation/CR-D-38/logs/load_3.txt",
+    "confirmation/CR-D-38/logs/load_paired_a.txt",
+    "confirmation/CR-D-38/logs/load_paired_b.txt",
+    "confirmation/CR-D-38/logs/quorums.txt",
+    "confirmation/CR-D-38/logs/unit_unfixed.txt",
+    "confirmation/CR-D-38/logs/unit_fixed.txt",
+    "confirmation/CR-D-38/load.sh",
+    "confirmation/CR-D-38/quorums.py",
+    "confirmation/CR-D-38/fix.diff"
+  ]
+}

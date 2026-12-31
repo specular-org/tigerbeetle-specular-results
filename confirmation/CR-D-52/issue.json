@@ -1,0 +1,34 @@
+{
+  "id": "CR-D-52",
+  "title": "macOS: TigerBeetle acknowledges transfers that are not on the disk when the drive fails a cache flush",
+  "status": "ENV_LIMITED",
+  "source": "code-review",
+  "cause": "fs_sync() falls back to a plain fsync after any error of fcntl(F_FULLFSYNC). A plain fsync does not flush the cache of the drive, so it can succeed and hide a failed flush. The panics of Storage and AOF for a failed flush never run.",
+  "trigger": "TigerBeetle runs on macOS on a volume whose driver returns a failed cache flush from F_FULLFSYNC, the drive fails a flush, and then loses the sectors in its cache (power cut, or it gives up on them) before a later flush succeeds.",
+  "consequence": "The replica acknowledges operations that are not durable. One replica: acknowledged transfers are gone after the restart, or the replica refuses to start with WALCorrupt. Three replicas: usually repaired by the others, but an acknowledged transfer is lost for good if the replica that lost it is needed for the quorum of the next view.",
+  "sites": [
+    "src/stdx/io/darwin.zig:fs_sync",
+    "src/stdx/posix.zig:fcntl"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Demonstrated with the unmodified x86_64 macOS executable on an emulated macOS system call layer and an emulated drive, not on macOS with a failing drive.",
+    "macOS returns a failed flush from F_FULLFSYNC, and a weaker sync can still succeed. Reported from Macs: EIO on APFS after a device failure (MacFabric/iSCSI-NVMe-TCP commit 5f06e28), and EIO on an external volume where a weaker sync then succeeded (bogusyogi/rightkit commit 395389e). Apple's sources show it for the kernel FAT driver (msdosfs_vnops.c). HFS+ hides the failure in the kernel. APFS is closed source.",
+    "Only Linux is supported for production deployments (docs/internals/HACKING.md)."
+  ],
+  "dependencies": [
+    {"root": "source", "path": "src/stdx/io/darwin.zig", "start": "    fn fs_sync(fd: fd_t) !void {", "end": "        _ = posix.fcntl(fd, posix.F.FULLFSYNC, 1) catch return posix.fsync(fd);"},
+    {"root": "source", "path": "src/stdx/io/darwin.zig", "start": "    pub const FsyncError = posix.SyncError || posix.UnexpectedError;", "end": "                    return fs_sync(op.fd);"},
+    {"root": "source", "path": "src/stdx/io/darwin.zig", "start": "                    // In the current implementation, Darwin file IO (namely, the posix.pwrite", "end": "                        try fs_sync(op.fd);"},
+    {"root": "source", "path": "src/stdx/posix.zig", "start": "pub fn fcntl(fd: fd_t, cmd: i32, arg: usize) FcntlError!usize {", "end": "            else => |err| return stdx.unexpected_errno(\"fcntl\", err),"},
+    {"root": "source", "path": "src/storage.zig", "start": "        fn on_write(self: *Storage, completion: *IO.Completion, result: IO.WriteError!usize) void {", "end": "                error.InputOutput => @panic(\"latent sector error: no spare sectors to reallocate\"),"},
+    {"root": "source", "path": "src/storage.zig", "start": "        fn flush_sectors_callback(", "end": "            _ = result catch @panic(\"fsync failure\");"}
+  ],
+  "evidence": [
+    "confirmation/CR-D-52/investigation.md",
+    "confirmation/CR-D-52/logs/reproduction.log",
+    "repro/test_bugCR-D-52_fullfsync_fallback.sh",
+    "repro/test_bugCR-D-52_machorun.c"
+  ]
+}

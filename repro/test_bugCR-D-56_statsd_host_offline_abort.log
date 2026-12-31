@@ -1,0 +1,276 @@
+console logs: /mnt/run/specular-home/runs/tigerbeetle-opus56/tigerbeetle/.specular-output/confirmation/CR-D-56/logs/run-20261224-162454
+
+######## offline-1: tigerbeetle, --statsd=192.168.7.77:8125, StatsD host off -> ABORTED
+  ARP requests for the StatsD host: 5, answered: 0
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle start --addresses=127.0.0.1:3000 --development --statsd=192.168.7.77:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  REPLICA-EXIT status=134, 69 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' NOT answered within 20 s (exit 124): on_connect: error to=0 error.ConnectionRefused
+  ROUTE 192.168.7.77       link#4             UHRLWI                en0      !
+  LOG 2026-12-24 23:27:50.301Z info(main): 0: Grid cache: 32MiB, LSM-tree manifests: 128MiB
+  LOG 2026-12-24 23:27:50.302Z info(main): 0: cluster=0: listening on 127.0.0.1:3000
+  LOG 2026-12-24 23:27:50.494Z info(replica): 0N: state_machine_open_callback: sync_ops=0..0
+  LOG 2026-12-24 23:27:56.689Z info(message_bus): 0: recv_update_peer: connection from client_likely=236676988545110279393279693697228897125
+  LOG 2026-12-24 23:27:56.946Z info(message_bus): 0: on_recv: from=.{ .client_likely = 236676988545110279393279693697228897125 } orderly shutdown
+  LOG 2026-12-24 23:28:02.101Z info(message_bus): 0: recv_update_peer: connection from client_likely=287686231933944968834706350315187920259
+  LOG 2026-12-24 23:28:02.275Z info(message_bus): 0: on_recv: from=.{ .client_likely = 287686231933944968834706350315187920259 } orderly shutdown
+  LOG thread 425 panic: attempt to unwrap error: NetworkUnreachable
+  LOG Cannot print stack trace: stack tracing is disabled
+  DONE
+
+######## offline-3: tigerbeetle, --statsd=192.168.7.77:8125, StatsD host off -> ABORTED
+  ARP requests for the StatsD host: 5, answered: 0
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle start --addresses=127.0.0.1:3000 --development --statsd=192.168.7.77:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  REPLICA-EXIT status=134, 70 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' NOT answered within 20 s (exit 124): on_connect: error to=0 error.ConnectionRefused
+  ROUTE 192.168.7.77       link#4             UHRLWI                en0      !
+  LOG 2026-12-24 23:27:50.182Z info(main): 0: Grid cache: 32MiB, LSM-tree manifests: 128MiB
+  LOG 2026-12-24 23:27:50.183Z info(main): 0: cluster=0: listening on 127.0.0.1:3000
+  LOG 2026-12-24 23:27:50.343Z info(replica): 0N: state_machine_open_callback: sync_ops=0..0
+  LOG 2026-12-24 23:27:55.757Z info(message_bus): 0: recv_update_peer: connection from client_likely=316995086454558178533933616328679809404
+  LOG 2026-12-24 23:27:56.064Z info(message_bus): 0: on_recv: from=.{ .client_likely = 316995086454558178533933616328679809404 } orderly shutdown
+  LOG 2026-12-24 23:28:00.696Z info(message_bus): 0: recv_update_peer: connection from client_likely=315586936946143225359705944055642900665
+  LOG 2026-12-24 23:28:00.817Z info(message_bus): 0: on_recv: from=.{ .client_likely = 315586936946143225359705944055642900665 } orderly shutdown
+  LOG thread 426 panic: attempt to unwrap error: NetworkUnreachable
+  LOG Cannot print stack trace: stack tracing is disabled
+  DONE
+
+######## offline-2: tigerbeetle, --statsd=192.168.7.77:8125, StatsD host off -> ABORTED
+  ARP requests for the StatsD host: 5, answered: 0
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle start --addresses=127.0.0.1:3000 --development --statsd=192.168.7.77:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  REPLICA-EXIT status=134, 68 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' NOT answered within 20 s (exit 124): on_connect: error to=0 error.ConnectionRefused
+  ROUTE 192.168.7.77       link#4             UHRLWI                en0      !
+  LOG 2026-12-24 23:27:40.746Z info(main): 0: Grid cache: 32MiB, LSM-tree manifests: 128MiB
+  LOG 2026-12-24 23:27:40.748Z info(main): 0: cluster=0: listening on 127.0.0.1:3000
+  LOG 2026-12-24 23:27:40.891Z info(replica): 0N: state_machine_open_callback: sync_ops=0..0
+  LOG 2026-12-24 23:27:47.590Z info(message_bus): 0: recv_update_peer: connection from client_likely=208641098987641399922073389216402947462
+  LOG 2026-12-24 23:27:47.747Z info(message_bus): 0: on_recv: from=.{ .client_likely = 208641098987641399922073389216402947462 } orderly shutdown
+  LOG 2026-12-24 23:27:52.373Z info(message_bus): 0: recv_update_peer: connection from client_likely=149841321787326942560548730606945939724
+  LOG 2026-12-24 23:27:52.643Z info(message_bus): 0: on_recv: from=.{ .client_likely = 149841321787326942560548730606945939724 } orderly shutdown
+  LOG thread 425 panic: attempt to unwrap error: NetworkUnreachable
+  LOG Cannot print stack trace: stack tracing is disabled
+  DONE
+
+######## offline-4: tigerbeetle, --statsd=192.168.7.77:8125, StatsD host off -> ABORTED
+  ARP requests for the StatsD host: 5, answered: 0
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle start --addresses=127.0.0.1:3000 --development --statsd=192.168.7.77:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  REPLICA-EXIT status=134, 70 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' NOT answered within 20 s (exit 124): on_connect: error to=0 error.ConnectionRefused
+  ROUTE 192.168.7.77       link#4             UHRLWI                en0      !
+  LOG 2026-12-24 23:27:59.418Z info(main): 0: Grid cache: 32MiB, LSM-tree manifests: 128MiB
+  LOG 2026-12-24 23:27:59.420Z info(main): 0: cluster=0: listening on 127.0.0.1:3000
+  LOG 2026-12-24 23:27:59.575Z info(replica): 0N: state_machine_open_callback: sync_ops=0..0
+  LOG 2026-12-24 23:28:03.676Z info(message_bus): 0: recv_update_peer: connection from client_likely=74002619322540760114242297680850430866
+  LOG 2026-12-24 23:28:03.885Z info(message_bus): 0: on_recv: from=.{ .client_likely = 74002619322540760114242297680850430866 } orderly shutdown
+  LOG 2026-12-24 23:28:08.166Z info(message_bus): 0: recv_update_peer: connection from client_likely=308705647837885706242868045676751707420
+  LOG 2026-12-24 23:28:08.294Z info(message_bus): 0: on_recv: from=.{ .client_likely = 308705647837885706242868045676751707420 } orderly shutdown
+  LOG thread 466 panic: attempt to unwrap error: NetworkUnreachable
+  LOG Cannot print stack trace: stack tracing is disabled
+  DONE
+
+######## goes-offline-2: tigerbeetle, --statsd=192.168.7.77:8125, StatsD host on, then off -> ABORTED
+  host received 29 datagrams, first line "tb.replica_commit_us.count:5|c|#cluster:00000000000000000000000000000000,replica:0,stage:stall"; switched off
+  ARP requests for the StatsD host: 9, answered: 1
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle start --addresses=127.0.0.1:3000 --development --statsd=192.168.7.77:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  REPLICA-EXIT status=134, 185 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' NOT answered within 20 s (exit 124): on_connect: error to=0 error.ConnectionRefused
+  ROUTE 192.168.7.77       link#4             UHRLWI                en0      !
+  LOG 2026-12-24 23:27:56.249Z info(main): 0: Grid cache: 32MiB, LSM-tree manifests: 128MiB
+  LOG 2026-12-24 23:27:56.250Z info(main): 0: cluster=0: listening on 127.0.0.1:3000
+  LOG 2026-12-24 23:27:56.386Z info(replica): 0N: state_machine_open_callback: sync_ops=0..0
+  LOG 2026-12-24 23:28:02.408Z info(message_bus): 0: recv_update_peer: connection from client_likely=138893755212513239619374229409609662696
+  LOG 2026-12-24 23:28:02.590Z info(message_bus): 0: on_recv: from=.{ .client_likely = 138893755212513239619374229409609662696 } orderly shutdown
+  LOG 2026-12-24 23:28:07.067Z info(message_bus): 0: recv_update_peer: connection from client_likely=251935039917491623166165876404515227066
+  LOG 2026-12-24 23:28:07.142Z info(message_bus): 0: on_recv: from=.{ .client_likely = 251935039917491623166165876404515227066 } orderly shutdown
+  LOG thread 424 panic: attempt to unwrap error: NetworkUnreachable
+  LOG Cannot print stack trace: stack tracing is disabled
+  DONE
+
+######## goes-offline-3: tigerbeetle, --statsd=192.168.7.77:8125, StatsD host on, then off -> ABORTED
+  host received 4 datagrams, first line "tb.replica_start:1798154857770230000|g|#cluster:00000000000000000000000000000000,replica:0"; switched off
+  ARP requests for the StatsD host: 9, answered: 1
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle start --addresses=127.0.0.1:3000 --development --statsd=192.168.7.77:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  REPLICA-EXIT status=134, 208 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' NOT answered within 20 s (exit 124): on_connect: error to=0 error.ConnectionRefused
+  ROUTE 192.168.7.77       link#4             UHRLWI                en0      !
+  LOG 2026-12-24 23:27:49.458Z info(main): 0: Grid cache: 32MiB, LSM-tree manifests: 128MiB
+  LOG 2026-12-24 23:27:49.460Z info(main): 0: cluster=0: listening on 127.0.0.1:3000
+  LOG 2026-12-24 23:27:49.616Z info(replica): 0N: state_machine_open_callback: sync_ops=0..0
+  LOG 2026-12-24 23:27:54.979Z info(message_bus): 0: recv_update_peer: connection from client_likely=299061558266641997209452295440205063847
+  LOG 2026-12-24 23:27:55.127Z info(message_bus): 0: on_recv: from=.{ .client_likely = 299061558266641997209452295440205063847 } orderly shutdown
+  LOG 2026-12-24 23:27:59.363Z info(message_bus): 0: recv_update_peer: connection from client_likely=170039926665249814974769716452034268590
+  LOG 2026-12-24 23:27:59.578Z info(message_bus): 0: on_recv: from=.{ .client_likely = 170039926665249814974769716452034268590 } orderly shutdown
+  LOG thread 440 panic: attempt to unwrap error: NetworkUnreachable
+  LOG Cannot print stack trace: stack tracing is disabled
+  DONE
+
+######## goes-offline-1: tigerbeetle, --statsd=192.168.7.77:8125, StatsD host on, then off -> ABORTED
+  host received 1 datagrams, first line "tb.message_bus_connections:0|g|#cluster:00000000000000000000000000000000,replica:0,peer:unknown"; switched off
+  ARP requests for the StatsD host: 9, answered: 1
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle start --addresses=127.0.0.1:3000 --development --statsd=192.168.7.77:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  REPLICA-EXIT status=134, 209 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' NOT answered within 20 s (exit 124): on_connect: error to=0 error.ConnectionRefused
+  ROUTE 192.168.7.77       link#4             UHRLWI                en0      !
+  LOG 2026-12-24 23:27:55.540Z info(main): 0: Grid cache: 32MiB, LSM-tree manifests: 128MiB
+  LOG 2026-12-24 23:27:55.542Z info(main): 0: cluster=0: listening on 127.0.0.1:3000
+  LOG 2026-12-24 23:27:55.700Z info(replica): 0N: state_machine_open_callback: sync_ops=0..0
+  LOG 2026-12-24 23:28:00.477Z info(message_bus): 0: recv_update_peer: connection from client_likely=288089053411324072787468405725294338722
+  LOG 2026-12-24 23:28:00.713Z info(message_bus): 0: on_recv: from=.{ .client_likely = 288089053411324072787468405725294338722 } orderly shutdown
+  LOG 2026-12-24 23:28:05.026Z info(message_bus): 0: recv_update_peer: connection from client_likely=139099567119049848350155052643187702104
+  LOG 2026-12-24 23:28:05.125Z info(message_bus): 0: on_recv: from=.{ .client_likely = 139099567119049848350155052643187702104 } orderly shutdown
+  LOG thread 459 panic: attempt to unwrap error: NetworkUnreachable
+  LOG Cannot print stack trace: stack tracing is disabled
+  DONE
+
+######## patched-goes-offline: tigerbeetle-fix, --statsd=192.168.7.77:8125, StatsD host on, then off -> alive
+  host received 30 datagrams, first line "tb.message_bus_connections:0|g|#cluster:00000000000000000000000000000000,replica:0,peer:unknown"; switched off
+  ARP requests for the StatsD host: 12, answered: 1
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle-fix start --addresses=127.0.0.1:3000 --development --statsd=192.168.7.77:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  SEND-ERROR-HANDLED 234 s after it started serving
+  REPLICA-ALIVE 262 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' answered
+  ROUTE 192.168.7.77       link#4             UHLWIi                en0      !
+  LOG 2026-12-24 23:31:27.076Z error(stdx): unexpected errno: sendto: code=64 name=HOSTDOWN
+  LOG 2026-12-24 23:31:38.532Z warning(statsd): 0: failed to send 4 packets
+  LOG 2026-12-24 23:31:38.538Z error(stdx): unexpected errno: sendto: code=64 name=HOSTDOWN
+  LOG 2026-12-24 23:31:38.540Z error(stdx): unexpected errno: sendto: code=64 name=HOSTDOWN
+  LOG 2026-12-24 23:31:38.542Z error(stdx): unexpected errno: sendto: code=64 name=HOSTDOWN
+  LOG 2026-12-24 23:31:38.544Z error(stdx): unexpected errno: sendto: code=64 name=HOSTDOWN
+  LOG 2026-12-24 23:31:50.293Z warning(statsd): 0: failed to send 4 packets
+  LOG 2026-12-24 23:32:12.782Z info(message_bus): 0: recv_update_peer: connection from client_likely=175616041233199035884644840328232592003
+  LOG 2026-12-24 23:32:13.028Z info(message_bus): 0: on_recv: from=.{ .client_likely = 175616041233199035884644840328232592003 } orderly shutdown
+  DONE
+
+######## patched-offline: tigerbeetle-fix, --statsd=192.168.7.77:8125, StatsD host off -> alive
+  ARP requests for the StatsD host: 19, answered: 0
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle-fix start --addresses=127.0.0.1:3000 --development --statsd=192.168.7.77:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  SEND-ERROR-HANDLED 82 s after it started serving
+  REPLICA-ALIVE 262 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' answered
+  ROUTE 192.168.7.77       link#4             UHLWIi                en0      !
+  LOG 2026-12-24 23:31:03.795Z error(stdx): unexpected errno: sendto: code=64 name=HOSTDOWN
+  LOG 2026-12-24 23:31:15.601Z warning(statsd): 0: failed to send 4 packets
+  LOG 2026-12-24 23:31:15.607Z error(stdx): unexpected errno: sendto: code=64 name=HOSTDOWN
+  LOG 2026-12-24 23:31:15.612Z error(stdx): unexpected errno: sendto: code=64 name=HOSTDOWN
+  LOG 2026-12-24 23:31:15.616Z error(stdx): unexpected errno: sendto: code=64 name=HOSTDOWN
+  LOG 2026-12-24 23:31:15.622Z error(stdx): unexpected errno: sendto: code=64 name=HOSTDOWN
+  LOG 2026-12-24 23:31:27.258Z warning(statsd): 0: failed to send 4 packets
+  LOG 2026-12-24 23:32:14.573Z info(message_bus): 0: recv_update_peer: connection from client_likely=316188954132448277328063588405745439087
+  LOG 2026-12-24 23:32:14.848Z info(message_bus): 0: on_recv: from=.{ .client_likely = 316188954132448277328063588405745439087 } orderly shutdown
+  DONE
+
+######## control-loopback: tigerbeetle, --statsd=127.0.0.1:8125, StatsD host off -> alive
+  ARP requests for the StatsD host: 0, answered: 0
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle start --addresses=127.0.0.1:3000 --development --statsd=127.0.0.1:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  SEND-ERROR-HANDLED 23 s after it started serving
+  REPLICA-ALIVE 261 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' answered
+  LOG 2026-12-24 23:30:55.692Z warning(statsd): 0: failed to send 1 packets
+  LOG 2026-12-24 23:31:07.176Z warning(statsd): 0: failed to send 1 packets
+  LOG 2026-12-24 23:31:18.865Z warning(statsd): 0: failed to send 1 packets
+  LOG 2026-12-24 23:31:30.455Z warning(statsd): 0: failed to send 1 packets
+  LOG 2026-12-24 23:31:41.956Z warning(statsd): 0: failed to send 1 packets
+  LOG 2026-12-24 23:31:53.531Z warning(statsd): 0: failed to send 1 packets
+  LOG 2026-12-24 23:32:04.698Z warning(statsd): 0: failed to send 1 packets
+  LOG 2026-12-24 23:32:16.820Z info(message_bus): 0: recv_update_peer: connection from client_likely=131107243838478158421213634425688606435
+  LOG 2026-12-24 23:32:17.011Z info(message_bus): 0: on_recv: from=.{ .client_likely = 131107243838478158421213634425688606435 } orderly shutdown
+  DONE
+
+######## control-host-online: tigerbeetle, --statsd=192.168.7.77:8125, StatsD host on -> alive
+  host received 104 datagrams, first line "tb.compact_mutable_suffix_us.avg:2|g|#cluster:00000000000000000000000000000000,replica:0,tree:Transfer.amount"
+  ARP requests for the StatsD host: 4, answered: 4
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle start --addresses=127.0.0.1:3000 --development --statsd=192.168.7.77:8125 /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  REPLICA-ALIVE 261 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' answered
+  ROUTE 192.168.7.77       52:54:0:0:0:77     UHLWIi                en0   1149
+  LOG 2026-12-24 23:27:51.556Z info(main): 0: Grid cache: 32MiB, LSM-tree manifests: 128MiB
+  LOG 2026-12-24 23:27:51.557Z info(main): 0: cluster=0: listening on 127.0.0.1:3000
+  LOG 2026-12-24 23:27:51.781Z info(replica): 0N: state_machine_open_callback: sync_ops=0..0
+  LOG 2026-12-24 23:27:58.215Z info(message_bus): 0: recv_update_peer: connection from client_likely=97335443669360166553076989743302368446
+  LOG 2026-12-24 23:27:58.336Z info(message_bus): 0: on_recv: from=.{ .client_likely = 97335443669360166553076989743302368446 } orderly shutdown
+  LOG 2026-12-24 23:28:02.781Z info(message_bus): 0: recv_update_peer: connection from client_likely=311498015098456627088158997587096998534
+  LOG 2026-12-24 23:28:03.001Z info(message_bus): 0: on_recv: from=.{ .client_likely = 311498015098456627088158997587096998534 } orderly shutdown
+  LOG 2026-12-24 23:32:19.154Z info(message_bus): 0: recv_update_peer: connection from client_likely=303084623403331644500156808925572204250
+  LOG 2026-12-24 23:32:19.509Z info(message_bus): 0: on_recv: from=.{ .client_likely = 303084623403331644500156808925572204250 } orderly shutdown
+  DONE
+
+######## control-no-statsd: tigerbeetle, --statsd=none, StatsD host off -> alive
+  ARP requests for the StatsD host: 0, answered: 0
+  KERNEL Darwin Kernel Version 25.5.0: Tue Dec 22 19:01:35 UTC 2026; nixbld:xnu-12377.121.6~1/RELEASE_X86_64
+  BINARY TigerBeetle version 65535.0.0+aea893f
+  COMMAND /tb/tigerbeetle start --addresses=127.0.0.1:3000 --development  /Volumes/TBDATA/0_0.tigerbeetle
+  CLIENT before: 'create_accounts id=1 code=10 ledger=700;' answered
+  CLIENT before: 'lookup_accounts id=1;' answered
+  READY
+  REPLICA-ALIVE 262 s after it started serving
+  CLIENT after: 'lookup_accounts id=1;' answered
+  LOG 2026-12-24 23:27:54.160Z info(main): 0: Grid cache: 32MiB, LSM-tree manifests: 128MiB
+  LOG 2026-12-24 23:27:54.161Z info(main): 0: cluster=0: listening on 127.0.0.1:3000
+  LOG 2026-12-24 23:27:54.328Z info(replica): 0N: state_machine_open_callback: sync_ops=0..0
+  LOG 2026-12-24 23:28:00.170Z info(message_bus): 0: recv_update_peer: connection from client_likely=660132659771383328733013683467168280
+  LOG 2026-12-24 23:28:00.281Z info(message_bus): 0: on_recv: from=.{ .client_likely = 660132659771383328733013683467168280 } orderly shutdown
+  LOG 2026-12-24 23:28:05.209Z info(message_bus): 0: recv_update_peer: connection from client_likely=74617189845979370184660139625567729028
+  LOG 2026-12-24 23:28:05.402Z info(message_bus): 0: on_recv: from=.{ .client_likely = 74617189845979370184660139625567729028 } orderly shutdown
+  LOG 2026-12-24 23:32:21.771Z info(message_bus): 0: recv_update_peer: connection from client_likely=214501020265864298726606796679692781683
+  LOG 2026-12-24 23:32:22.150Z info(message_bus): 0: on_recv: from=.{ .client_likely = 214501020265864298726606796679692781683 } orderly shutdown
+  DONE
+
+==== 437 s
+unmodified build, StatsD host offline: aborted 7/7
+unmodified build, controls:            alive   3/3
+patched build, StatsD host offline:    alive   2/2

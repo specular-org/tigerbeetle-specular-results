@@ -1,0 +1,133 @@
+{
+  "id": "MC-3",
+  "title": "Cluster stays unavailable after a power loss that tears one prepare below a newer intact one on two of three replicas",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "Prepares are written to the WAL concurrently, so a power loss can tear op X while op X+1 is already intact. torn_prepares truncates only torn slots after the newest intact op, so the slot of X stays faulty, although the header from the previous WAL wrap in that slot proves that this replica never acknowledged X. A faulty slot cannot nack. If too few replicas can nack X and no replica has it, quorum_headers returns complete_invalid in every view.",
+  "trigger": "All replicas lose power together while at least two of three (three of six) replicas hold op X partly written and op X+1 completely written, and no replica holds X completely. The WAL has wrapped at least once. The power then returns, and all replicas restart with healthy disks and network.",
+  "consequence": "The cluster stays in view change and serves no request. Every view ends with 'quorum received, deadlocked'. A restart does not help, and the first start on the current code replaces the old header, so a later fix of the range check no longer helps either.",
+  "sites": [
+    "src/vsr/journal.zig:torn_prepares",
+    "src/vsr/journal.zig:recover_slot",
+    "src/vsr/replica.zig:send_join_view",
+    "src/vsr/replica.zig:quorum_headers",
+    "src/vsr/replica.zig:on_join_view"
+  ],
+  "actions": [
+    "MCPowerCrash",
+    "MCPowerBack",
+    "MCRestart",
+    "MCRecoverFix",
+    "MCJumpView"
+  ],
+  "invariants": [
+    "ViewChangeCompletesWithAll"
+  ],
+  "premises": [
+    "replica_count is greater than one, so prepares are written concurrently (a cluster of one serializes them).",
+    "The WAL (1024 slots) has wrapped at least once, so the slot of X still has the valid header of op X-1024.",
+    "The old header of X is still on the disk. If a write of a neighbouring header has already replaced it by a reserved header, the cluster gets stuck as well, but for a different reason that this fix does not remove.",
+    "No replica holds an intact copy of X. One intact copy lets the cluster recover.",
+    "One power loss hits enough replicas at the same time. The disk is honest: it loses only unacknowledged writes, and a sector is written completely or not at all.",
+    "A replica writes the redundant header of a prepare after the prepare, and sends prepare_ok after both."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        /// Returns the slots that are safe to truncate.",
+      "end": "        fn recover_slot(journal: *Journal, slot: Slot, case: *const Case) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn recover_slot(journal: *Journal, slot: Slot, case: *const Case) void {",
+      "end": "        fn recover_fix_callback(write: *Journal.Write) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "            for (torn_prepares_.const_slice()) |torn_prepare| {",
+      "end": "            // Discard headers which we are certain do not belong in the current log_view."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        pub fn set_header_as_dirty(journal: *Journal, header: *const Header.Prepare) void {",
+      "end": "        fn write_prepare_debug("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        /// Returns a sector of redundant headers, ready to be written to the specified sector.",
+      "end": "        const Writing = enum {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn append(self: *Replica, message: *Message.Prepare) void {",
+      "end": "        /// Returns whether `b` succeeds `a` by having a newer view or same view and newer op."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_join_view(self: *Replica) void {",
+      "end": "                    // Presence bit: the prepare is on disk, is being written to disk, or is cached"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_join_view(self: *Replica, message: *Message.JoinView) void {",
+      "end": "                .complete_valid => |*quorum_headers| quorum_headers.next().?.op,"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "    fn quorum_headers(jv_quorum: JVQuorumMessages, options: struct {",
+      "end": "            // This op is eligible to be the view's head."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn write_prepare_callback(self: *Replica, wrote: ?*Message.Prepare) void {",
+      "end": "        fn send_get_blocks(self: *Replica, destination_replica_index: u8) void {"
+    },
+    {
+      "root": "work",
+      "path": "spec/base.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/Schedules.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_wal_recovery_below_live.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-3/investigation.md",
+    "spec/output/MC_hunt_wal_recovery_below_live.bfs1.out",
+    "repro/test_bugMC-3_powerloss.py",
+    "confirmation/MC-3/logs/random-part1.txt",
+    "confirmation/MC-3/logs/random-part2.txt",
+    "confirmation/MC-3/logs/timed.txt",
+    "confirmation/MC-3/logs/timed-official-0.18.2.txt",
+    "confirmation/MC-3/logs/timed-6-replicas.txt",
+    "confirmation/MC-3/logs/timed-empty-scratch.txt",
+    "confirmation/MC-3/logs/tail.txt",
+    "confirmation/MC-3/logs/timed-1001-inspect-wal.txt",
+    "confirmation/MC-3/logs/timed/trial-1001/after-replica-0.log.gz",
+    "confirmation/MC-3/logs/timed/trial-1001/after-replica-1.log.gz",
+    "confirmation/MC-3/logs/timed/trial-1001/after-replica-2.log.gz",
+    "confirmation/MC-3/pr3901.diff",
+    "confirmation/MC-3/logs/pr3901-summary.txt",
+    "confirmation/MC-3/regression_test.diff",
+    "confirmation/MC-3/logs/in-tree-test/final-unpatched.txt",
+    "confirmation/MC-3/logs/in-tree-test/final-patched.txt"
+  ]
+}

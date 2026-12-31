@@ -1,0 +1,128 @@
+{
+  "id": "MC-7",
+  "title": "A client waits forever for its reply after the loss of one replica, because a synced replica acknowledged a checkpoint without the client replies",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "op_prepare_ok_max() withholds the prepare_oks of a syncing replica only until its tables are synced (sync_grid_done). It ignores missing client replies, so the synced checkpoint counts as durable although only one replica has all replies. A lagging replica may then sync past the ops of its log and never executes them. The synced replica executes the ops up to the checkpoint trigger again, but does not store the recreated replies.",
+  "trigger": "Three replicas. L syncs to a checkpoint that only the primary P has. The reply of an op that only P has executed does not reach L (lost messages, or a bad sector in the replies zone of P). L acknowledges ops past trigger + pipeline as soon as its tables are synced. P is lost (or restarts with the bad sector) after the next checkpoint is durable. S, which acknowledged the op but did not execute it, comes back and syncs past it.",
+  "consequence": "No replica has the reply or can recreate it. The client repeats its committed request forever, and its session is blocked, although the cluster is healthy and at most one replica (or one sector of one replica) failed.",
+  "sites": [
+    "src/vsr/replica.zig:op_prepare_ok_max",
+    "src/vsr/replica.zig:sync_grid_done",
+    "src/vsr/replica.zig:on_view_set_checkpoint",
+    "src/vsr/replica.zig:execute_op",
+    "src/vsr/replica.zig:repair"
+  ],
+  "actions": [
+    "op_prepare_ok_max",
+    "send_prepare_oks_after_syncing_tables",
+    "on_view_set_checkpoint",
+    "execute_op",
+    "on_request_repeat_reply"
+  ],
+  "invariants": [
+    "LatestReplyObtainable"
+  ],
+  "premises": [
+    "The client has not received the reply and keeps its session (no restart, no eviction by 64 newer sessions).",
+    "Messages can be lost, a sector of one replica can go bad, and one of three replicas can be lost for good: all of this is in the documented fault model.",
+    "The replica that comes back is more than one checkpoint behind, or can not repair its log. With an intact log and only one checkpoint behind it executes the op and has the reply.",
+    "With a healthy reply repair the synced replica gets all replies before the cluster is one checkpoint further, so the harm needs a reply that can not be fetched for that long.",
+    "No other code withholds prepare_oks because of missing client replies."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn op_prepare_ok_max(self: *const Replica) u64 {",
+      "end": "            return op_checkpoint_trigger + constants.pipeline_prepare_queue_max;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        pub fn sync_content_done(self: *const Replica) bool {",
+      "end": "        /// State sync finished, and we must repair all of the tables we missed."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_prepare_oks_after_syncing_tables(self: *Replica) void {",
+      "end": "        fn send_prepare_oks_after_checkpoint(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_view_set_checkpoint(self: *Replica, message: *Message.View) bool {",
+      "end": "            if (!far_behind and !likely_stuck) return false;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn repair_stuck(self: *const Replica) bool {",
+      "end": "            return (stuck_header or stuck_prepare or stuck_grid);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            if (self.superblock.working.vsr_state.op_compacted(prepare.header.op)) {",
+      "end": "            if (self.execute_op_reply_to_client(prepare.header.op)) {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            if (self.client_replies.faulty.first_set()) |slot| {",
+      "end": "            if (self.status == .view_change and self.primary_index(self.view) == self.replica) {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_get_reply(self: *Replica, message: *const Message.GetReply) void {",
+      "end": "        fn on_headers(self: *Replica, message: *const Message.Headers) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_request_repeat_reply(",
+      "end": "        fn ignore_request_message_preparing(self: *Replica, message: *const Message.Request) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "    pub fn durable(checkpoint: u64, commit: u64) bool {",
+      "end": "    pub fn valid(op: u64) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client_replies.zig"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_checkpoint_sync_reply.cfg"
+    },
+    {
+      "root": "work",
+      "path": "spec/base.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC.tla"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-7/investigation.md",
+    "repro/test_bugMC-7_reply_lost_with_one_replica.py",
+    "confirmation/MC-7/logs/replica-loss-1.out",
+    "confirmation/MC-7/logs/sector-error-1.out",
+    "confirmation/MC-7/logs/sector-error-long.out",
+    "confirmation/MC-7/logs/control-1.out",
+    "confirmation/MC-7/logs/crash-only-1.out",
+    "confirmation/MC-7/logs/digest.txt",
+    "confirmation/MC-7/logs/window.txt",
+    "confirmation/MC-7/logs/fix/in-tree-unmodified.out",
+    "confirmation/MC-7/logs/fix/unit-g3-fixAB.out",
+    "confirmation/MC-7/fix/1-regression-tests.patch",
+    "confirmation/MC-7/fix/2-keep-replayed-reply.patch",
+    "confirmation/MC-7/fix/3-wait-for-replies.patch",
+    "spec/output/MC_hunt_checkpoint_sync_reply.bfs1.out"
+  ]
+}

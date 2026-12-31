@@ -1,0 +1,280 @@
+{
+  "schema_version": "2",
+  "system": "tigerbeetle",
+  "generated_by": "validation-workflow",
+  "workflow_complete": true,
+  "findings": [
+    {
+      "id": "MC-1",
+      "title": "After two restarts a replica forgets that it lost a prepare, and a committed op is truncated",
+      "source": "model-checking",
+      "scenario": "1, WAL recovery and the right to nack (ledger D-1, brief MC-1)",
+      "invariant": "CommittedOpSurvives",
+      "config": "MC_hunt_wal_recovery_committed.cfg",
+      "counterexample": "spec/output/MC_hunt_wal_recovery_committed.bfs1.out",
+      "affected_code": [
+        "src/vsr/journal.zig:1292",
+        "src/vsr/journal.zig:1574",
+        "src/vsr/journal.zig:1690",
+        "src/vsr/journal.zig:2154",
+        "src/vsr/replica.zig:8878"
+      ],
+      "summary": "After a restart, recovery finds a redundant header without its prepare, marks the log slot as faulty and sets the checksum of the redundant header in memory to 0, so that the mark survives another restart (src/vsr/journal.zig:1572-1575). Right after that loop, recover_slots copies the array of valid headers over all redundant headers (src/vsr/journal.zig:1292-1297) and loses the invalid checksum, so the next write of that header sector stores a valid reserved header. After a second restart the slot counts as empty, and the replica nacks an op that it had acknowledged. With a second nack from a replica that never received the op, a new primary truncates the committed op. This needs one completed prepare write without effect, two restarts of that replica and a missing primary (ledger row D-1; seen in traces/wal_lost_write.ndjson and traces/findings/wal_lost_write.ndjson)."
+    },
+    {
+      "id": "MC-2",
+      "title": "Queueing an op destroys the proof that its write was torn, and no view starts after a power loss",
+      "source": "model-checking",
+      "scenario": "1, WAL recovery and the right to nack (ledger D-2, brief MC-2)",
+      "invariant": "ViewChangeCompletesWithAll",
+      "config": "MC_hunt_wal_recovery_queued_live.cfg",
+      "counterexample": "spec/output/MC_hunt_wal_recovery_queued_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/journal.zig:1779",
+        "src/vsr/journal.zig:1455",
+        "src/vsr/replica.zig:11997"
+      ],
+      "summary": "When an op is queued for writing, set_header_as_dirty replaces the redundant header of its slot in memory by a reserved one (src/vsr/journal.zig:1779-1780). Another op in the same header sector then writes the whole sector, so the reserved header reaches the disk before the prepare of the queued op is written. If a power loss tears that prepare, recovery finds a reserved header next to a damaged prepare and gives up (src/vsr/journal.zig:1455), although the op was never acknowledged. If this happens on two of three replicas, both open in recovering_head and do not vote, so no view starts any more although all replicas are running. The counterexample needs one power loss and no other fault (ledger row D-2; seen in traces/wal_torn_newest.ndjson)."
+    },
+    {
+      "id": "MC-3",
+      "title": "A torn op below an intact one can neither be served nor nacked, and no view starts",
+      "source": "model-checking",
+      "scenario": "1, WAL recovery and the right to nack (ledger D-3, brief MC-2)",
+      "invariant": "ViewChangeCompletesWithAll",
+      "config": "MC_hunt_wal_recovery_below_live.cfg",
+      "counterexample": "spec/output/MC_hunt_wal_recovery_below_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/journal.zig:1391",
+        "src/vsr/journal.zig:1433",
+        "src/vsr/replica.zig:11997"
+      ],
+      "summary": "After a power loss torn_prepares empties only damaged slots after the newest intact op (src/vsr/journal.zig:1391-1403 and 1433-1435). Several prepares are written at the same time, so the newer one can be intact and the older one torn; the torn slot is then below this range and stays faulty, although its old header proves that the op was never acknowledged. If the op is torn on two of three replicas, nobody can serve it, and only one replica can nack it. The new primary reports a deadlocked quorum (src/vsr/replica.zig:2653-2660) in every view, although all three replicas are running and connected. The open PR #3901 fixes this layout but not findings MC-2 and MC-4 (ledger row D-3; seen in traces/wal_torn_below_intact.ndjson)."
+    },
+    {
+      "id": "MC-4",
+      "title": "While the log is filled for the first time, one torn op blocks every view change",
+      "source": "model-checking",
+      "scenario": "1, WAL recovery and the right to nack (brief MC-2; layout E in the analysis of D-2 and D-3)",
+      "invariant": "ViewChangeCompletes",
+      "config": "MC_hunt_wal_recovery_live.cfg",
+      "counterexample": "spec/output/MC_hunt_wal_recovery_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/journal.zig:1455",
+        "src/vsr/journal.zig:2328"
+      ],
+      "summary": "A formatted log has a reserved redundant header in every slot, so until the log has wrapped once, a torn prepare always lies next to a reserved header. torn_prepares does not accept a reserved header as a proof that the write was never finished (src/vsr/journal.zig:1455), so the slot stays faulty, and a replica whose newest op is torn opens in recovering_head and does not vote. With one other replica down no view can start (11 states); with the op torn on two of three replicas the cluster is stuck although all three are running (14 states, spec/output/MC_hunt_wal_recovery_live.all.bfs1.out). No other write has to be in flight. This is not a row of the ledger; the analysis of D-2 and D-3 calls it layout E and reproduced it in the simulated cluster (analysis-report.md), but there is no trace of it."
+    },
+    {
+      "id": "MC-5",
+      "title": "A crash between the two log writes leaves a replica without a vote, and a healthy quorum cannot elect a primary",
+      "source": "model-checking",
+      "scenario": "1, WAL recovery and the right to nack (ledger D-4, brief MC-3)",
+      "invariant": "ViewChangeCompletes",
+      "config": "MC_hunt_wal_recovery_head_live.cfg",
+      "counterexample": "spec/output/MC_hunt_wal_recovery_head_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/journal.zig:2341",
+        "src/vsr/journal.zig:2329",
+        "src/vsr/journal.zig:1313",
+        "src/vsr/replica.zig:7085",
+        "src/vsr/replica.zig:6834",
+        "src/vsr/replica.zig:6907"
+      ],
+      "summary": "After a view change the same op number can be prepared again, and a backup that crashes after writing the new prepare and before writing its header has a header of the old view and a prepare of the new view in one slot; recovery marks the slot as faulty (case @O, src/vsr/journal.zig:2341). If it is the newest op, the replica opens in recovering_head, ignores all votes and waits for a view message, which only a primary sends (src/vsr/replica.zig:6834 and 6907). If the primary is gone, two of three replicas are running and connected and both have the op intact, but no view can start. The same happens if the crash tears the new prepare (case @C, src/vsr/journal.zig:2329). Issue #1787 reported this deadlock, and PR #2711 removed its fix (ledger row D-4; seen in traces/wal_two_views.ndjson)."
+    },
+    {
+      "id": "MC-6",
+      "title": "`tigerbeetle recover` can give a rebuilt replica a view in which the lost one has already voted",
+      "source": "model-checking",
+      "scenario": "2, rejoining after disk loss (ledger D-5, brief MC-4)",
+      "invariant": "CommittedOpSurvives",
+      "config": "MC_hunt_disk_loss_committed.cfg",
+      "counterexample": "spec/output/MC_hunt_disk_loss_committed.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica_reformat.zig:173",
+        "src/vsr/replica_reformat.zig:14",
+        "src/vsr/replica.zig:2701",
+        "src/vsr/replica.zig:10238"
+      ],
+      "summary": "`tigerbeetle recover` gives a new data file the view of the operator's client plus 2 (src/vsr/replica_reformat.zig:173) and assumes that the lost replica has voted for the client's view plus 1 at most. A primary that lags behind a checkpoint gives up its view and jumps up to N - 1 views ahead (src/vsr/replica.zig:2701-2725), so its last vote can be for a much later view. With five replicas the rebuilt replica acknowledges a new op in an earlier view, while the primary of the later view still remembers its old vote. Together with one more vote the old one completes a quorum that does not know the op, and the committed op is truncated. Never more than two of five replicas are unavailable (ledger row D-5; seen in traces/recover_old_vote.ndjson and traces/findings/recover_old_vote.ndjson)."
+    },
+    {
+      "id": "MC-7",
+      "title": "A synced replica vouches for a checkpoint although client replies are missing, and a reply can be lost for good",
+      "source": "model-checking",
+      "scenario": "3, checkpoint durability and state-sync acknowledgements (ledger D-7, brief MC-5)",
+      "invariant": "LatestReplyObtainable",
+      "config": "MC_hunt_checkpoint_sync_reply.cfg",
+      "counterexample": "spec/output/MC_hunt_checkpoint_sync_reply.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:7174",
+        "src/vsr/replica.zig:10800",
+        "src/vsr/replica.zig:2851"
+      ],
+      "summary": "After a state sync a replica may acknowledge new ops as soon as its tables are complete: op_prepare_ok_max asks sync_grid_done (src/vsr/replica.zig:7174 and 10800-10805), which ignores missing client replies. These acknowledgements also vouch for the synced checkpoint, so it counts as durable although only one replica has all of its replies. If that replica is lost for good, and the third replica syncs to the checkpoint instead of executing its log, no replica has the reply to the latest request of a client any more, and none can compute it again. The client repeats its request for ever. The documentation counts client replies as part of a durable checkpoint (docs/internals/sync.md:16 and 46-47; ledger row D-7; seen in traces/sync_reply_lost.ndjson)."
+    },
+    {
+      "id": "MC-8",
+      "title": "One reply that cannot be obtained blocks the repair of all others",
+      "source": "model-checking",
+      "scenario": "3, checkpoint durability and state-sync acknowledgements (ledger D-8, brief MC-6)",
+      "invariant": "RepliesEventuallyRepaired",
+      "config": "MC_hunt_checkpoint_sync_live.cfg",
+      "counterexample": "spec/output/MC_hunt_checkpoint_sync_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:7767"
+      ],
+      "summary": "The repair timeout asks for one missing client reply each time and always for the one in the lowest slot (client_replies.faulty.first_set(), src/vsr/replica.zig:7767). If no running peer can provide this reply, for example because its copy is damaged, the request is repeated for ever. The replies in all higher slots are never requested, although healthy peers have them. This also keeps the window of finding MC-7 open for an unlimited time (ledger row D-8; seen in traces/sync_lowest_reply.ndjson)."
+    },
+    {
+      "id": "MC-9",
+      "title": "State sync marks a reply as missing while the same reply is being written, and the replica panics",
+      "source": "model-checking",
+      "scenario": "3, checkpoint durability and state-sync acknowledgements (ledger D-9, brief MC-7)",
+      "invariant": "ReplyWriteConsistent",
+      "config": "MC_hunt_checkpoint_sync_reply_writes.cfg",
+      "counterexample": "spec/output/MC_hunt_checkpoint_sync_reply_writes.bfs1.out",
+      "affected_code": [
+        "src/vsr/client_replies.zig:176",
+        "src/vsr/replica.zig:1010",
+        "src/vsr/replica.zig:10557",
+        "src/vsr/replica.zig:6710",
+        "src/vsr/replica.zig:3241"
+      ],
+      "summary": "A replica that is still writing a client reply starts a state sync; the sync clears the faulty marks of the replies but lets the write go on (src/vsr/replica.zig:10557-10560). When the synced session table is opened, client_sessions_open_callback marks every reply in the synced range as faulty without looking at writes in flight (src/vsr/replica.zig:998-1012). If the table names the same reply that is being written, the slot is faulty and in flight at the same time. The next request that reads this reply, a repeated client request (src/vsr/replica.zig:6710) or get_reply (src/vsr/replica.zig:3241), hits the failing assertion at src/vsr/client_replies.zig:176, and the replica panics. No fault is needed, only a slow write and a lagging replica (ledger row D-9; traces/sync_reply_write.ndjson ends with this panic)."
+    },
+    {
+      "id": "MC-10",
+      "title": "A synced replica vouches for a checkpoint before its blocks are on disk",
+      "source": "model-checking",
+      "scenario": "3, checkpoint durability and state-sync acknowledgements (ledger D-10, brief MC-8)",
+      "invariant": "DurableCheckpointObtainable",
+      "config": "MC_hunt_checkpoint_sync_blocks_lost.cfg",
+      "counterexample": "spec/output/MC_hunt_checkpoint_sync_blocks_lost.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:3499",
+        "src/vsr/replica.zig:10804",
+        "src/vsr/replica.zig:10899",
+        "src/vsr/replica.zig:2689"
+      ],
+      "summary": "A syncing replica hands each received block to the waiting reads before it writes the block to its own disk (on_block, src/vsr/replica.zig:3499 and 3538). sync_grid_done looks only at the tables (src/vsr/replica.zig:10800-10805), so the replica acknowledges new ops, and thereby vouches for the checkpoint, while the blocks of the checkpoint itself are not on disk yet. If it crashes now and the only other holder of the blocks is lost for good, no replica can provide the durable checkpoint. The third replica could execute the log up to the checkpoint but has to give way to the synced one, which cannot open its checkpoint, so no view starts any more (spec/output/MC_hunt_checkpoint_sync_blocks_live.bfs1.out). The early acknowledgement is also seen in traces/sync_blocks_pending.ndjson (ledger row D-10)."
+    },
+    {
+      "id": "MC-11",
+      "title": "A replaced primary evicts a client whose session is alive",
+      "source": "model-checking",
+      "scenario": "4, stale primary answering clients (ledger D-13, brief MC-9)",
+      "invariant": "EvictionSound",
+      "config": "MC_hunt_stale_primary_eviction.cfg",
+      "counterexample": "spec/output/MC_hunt_stale_primary_eviction.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:6679",
+        "src/vsr/replica.zig:9021",
+        "src/vsr/client.zig:444"
+      ],
+      "summary": "A primary that has been replaced and is cut off from the other replicas, but not from the clients, evicts every client whose session it does not know (src/vsr/replica.zig:6663-6681); the condition commit_min >= session of the ping path (src/vsr/replica.zig:6072-6073) is missing here. The client is meant to be protected by its view number, but a backup that commits before its new log view is durable replies with the old view (src/vsr/replica.zig:2994-2996 and 9021). The client therefore accepts the eviction of the old primary (src/vsr/client.zig:444), and the application is told that its session is gone although it is alive. The counterexample has four replicas; traces/evict_live_session.ndjson shows it with five (ledger row D-13)."
+    },
+    {
+      "id": "MC-12",
+      "title": "During an upgrade a primary on the old release evicts clients that the cluster accepts",
+      "source": "model-checking",
+      "scenario": "4, stale primary answering clients (ledger D-14, brief MC-10)",
+      "invariant": "EvictionSound",
+      "config": "MC_hunt_stale_primary_release.cfg",
+      "counterexample": "spec/output/MC_hunt_stale_primary_release.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:6353",
+        "src/vsr/replica.zig:6111"
+      ],
+      "summary": "During an upgrade the primary on the old release is cut off from the other replicas, which finish the upgrade and start a new view. The old primary still answers clients and evicts an upgraded client with client_release_too_high (src/vsr/replica.zig:6345-6358 for requests, 6102-6117 for pings) without checking whether it has been replaced. A new client knows no view (view 0) and therefore accepts evictions of every view (src/vsr/client.zig:444). The operator is told that the client is too new, although the cluster already runs its release (ledger row D-14; seen in traces/evict_new_release.ndjson)."
+    },
+    {
+      "id": "MC-13",
+      "title": "Pulses carry the unsynchronized clock of the primary into the cluster time",
+      "source": "model-checking",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-15, brief MC-11)",
+      "invariant": "PulseTimestampBounded",
+      "config": "MC_hunt_time_pulse.cfg",
+      "counterexample": "spec/output/MC_hunt_time_pulse.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:3975",
+        "src/vsr/replica.zig:3982",
+        "src/vsr/replica.zig:1974"
+      ],
+      "summary": "on_pulse_timeout reads the raw operating system clock (clock.realtime(), src/vsr/replica.zig:3975) and raises prepare_timestamp of the state machine to it (src/vsr/replica.zig:3982). Client requests use the time that a quorum of clocks agrees on, but pulses skip this check, because they come from the replica itself (src/vsr/replica.zig:1974). If the clock of the primary is ahead, the pulse carries this time to all replicas, and because the cluster time never goes back, all later operations get wrong timestamps too. Pending transfers expire too early. In traces/pulse_clock_ahead.ndjson requests are still stamped 37 s ahead after the clock has been corrected (ledger row D-15)."
+    },
+    {
+      "id": "MC-14",
+      "title": "Pulses keep a primary in office that cannot accept any client request",
+      "source": "model-checking",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-16, brief MC-12)",
+      "invariant": "PrimaryServesOrSteps",
+      "config": "MC_hunt_time_pulse_live.cfg",
+      "counterexample": "spec/output/MC_hunt_time_pulse_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:2293",
+        "src/vsr/replica.zig:2336",
+        "src/vsr/replica.zig:1980"
+      ],
+      "summary": "A primary without a synchronized clock drops all client requests and starts its abdication timer (src/vsr/replica.zig:1978-1981). Every new acknowledgement of a prepare cancels the abdication (src/vsr/replica.zig:2292-2297), and the timer stops when no prepare waits for its quorum (src/vsr/replica.zig:2334-2336). Pulses are prepared without a synchronized clock and are committed as long as pending transfers expire, so they keep cancelling the abdication. The primary keeps its role for ever and serves no client (ledger row D-16; seen in traces/pulse_keeps_primary.ndjson)."
+    },
+    {
+      "id": "MC-15",
+      "title": "A primary whose disk hangs keeps its role and serves nobody",
+      "source": "model-checking",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-18, brief MC-12)",
+      "invariant": "PrimaryServesOrSteps",
+      "config": "MC_hunt_time_pulse_disk_live.cfg",
+      "counterexample": "spec/output/MC_hunt_time_pulse_disk_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:4324",
+        "src/vsr/replica.zig:2336"
+      ],
+      "summary": "The disk of the primary stops answering while the process goes on. The backups still acknowledge its prepares, but the primary cannot execute them, because this needs its disk, and no other commit starts while one is in progress (src/vsr/replica.zig:4324-4331). The abdication timer covers replication only and stops as soon as no prepare waits for its quorum (src/vsr/replica.zig:2334-2336). The heartbeats go on, so the backups stay with this primary, and no client gets an answer although two healthy replicas have the op (ledger row D-18; seen in traces/primary_disk_hangs.ndjson)."
+    },
+    {
+      "id": "MC-16",
+      "title": "A primary that receives no requests keeps its role",
+      "source": "model-checking",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-19, brief MC-12)",
+      "invariant": "PrimaryServesOrSteps",
+      "config": "MC_hunt_time_pulse_requests_live.cfg",
+      "counterexample": "spec/output/MC_hunt_time_pulse_requests_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:2392",
+        "src/vsr/replica.zig:2431"
+      ],
+      "summary": "Client requests to the primary are lost, while its own messages still arrive. The abdication timer of the primary starts only when a request arrives or a prepare waits for its quorum, so nothing starts it. The backups also receive the requests (src/vsr/client.zig:743-753) but judge the primary only by its heartbeats and prepares (src/vsr/replica.zig:2431 and 2046), so they do not ask for a view change, and the client waits for ever. The gap is described in a TODO (src/vsr/replica.zig:2392-2395), and a test asserts that the cluster is unavailable (src/vsr/replica_test.zig:479-495; ledger row D-19; seen in traces/network_primary_all_send_only.ndjson)."
+    },
+    {
+      "id": "MC-17",
+      "title": "A replica that is cut off only from the primary cannot catch up, and the next failure stops the cluster",
+      "source": "model-checking",
+      "scenario": "5, time, pulses and a primary that does not step down (ledger D-20, brief MC-12)",
+      "invariant": "PrimaryServesOrSteps",
+      "config": "MC_hunt_time_pulse_link_live.cfg",
+      "counterexample": "spec/output/MC_hunt_time_pulse_link_live.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:11207",
+        "src/vsr/replica.zig:6243",
+        "src/vsr/replica.zig:3033"
+      ],
+      "summary": "A replica that restarts with an uncertain newest op opens in recovering_head and cannot vote until it gets a view message. It asks only the primary of the view (src/vsr/replica.zig:11206-11215), and every other replica ignores the request (src/vsr/replica.zig:6240-6249). If the link between this replica and the primary is broken and the primary then fails, the replica cannot leave recovering_head, although it is connected to a healthy backup that has everything it needs. Two of three replicas are running and connected, and no view can start. The gap is described in a TODO of the simulator (src/vopr.zig:933-959; ledger row D-20; seen in traces/get_view_link_lost.ndjson)."
+    },
+    {
+      "id": "MC-18",
+      "title": "The cluster upgrades although a counted replica no longer has the new release",
+      "source": "model-checking",
+      "scenario": "6, upgrade decision with stale votes (ledger D-22, brief MC-14)",
+      "invariant": "UpgradeQuorumCurrent",
+      "config": "MC_hunt_upgrade.cfg",
+      "counterexample": "spec/output/MC_hunt_upgrade.find_D22.bfs1.out",
+      "affected_code": [
+        "src/vsr/replica.zig:1869",
+        "src/vsr/replica.zig:4032"
+      ],
+      "summary": "The primary remembers the releases that each replica announced in its last ping; an entry is replaced by a later ping but never expires (src/vsr/replica.zig:1869-1877). on_upgrade_timeout counts all entries (src/vsr/replica.zig:4031-4041), also those of replicas that have stopped or have been rolled back to the old binary since. An upgrade needs all replicas, so that none is left behind (src/vsr.zig:1257-1261); with an outdated entry the primary prepares it although one replica no longer has the new release and cannot start afterwards. The counterexample uses the constants of the config with a fixed schedule; the free search finds a shorter one (10 states, spec/output/MC_hunt_upgrade.bfs1.out) in which the ping is still in the network. The real trace traces/upgrade_stale_vote.ndjson shows it with a replica that has crashed (ledger row D-22)."
+    }
+  ]
+}

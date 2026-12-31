@@ -1,0 +1,30 @@
+{
+  "id": "CR-D-28",
+  "title": "`aof merge` aborts when the merged log would have more than 1,024 entries",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "AOF.write asserts that fewer than journal_slot_count (1,024) entries were written since the last reset of its counter. Only a replica resets the counter, at a checkpoint or state sync. The loop in AOF.merge writes every entry through the same writer and never resets it.",
+  "trigger": "Run `aof merge` on one or more AOF files that together contain more than 1,024 distinct entries.",
+  "consequence": "The tool is killed by SIGABRT at entry 1,025 and leaves a prepared.aof with only the first 1,024 entries. A log whose hash chain is broken by a replica restart cannot be recovered with the shipped tool, because `aof recover` rejects it and `aof merge` aborts.",
+  "sites": ["src/aof.zig:write", "src/aof.zig:merge"],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "journal_slot_count is 1,024 in the default configuration.",
+    "The aof tool is built in Debug or ReleaseSafe mode, so std.debug.assert is active.",
+    "No option of `aof merge` limits or splits the output, and nothing else resets the counter of the output file."
+  ],
+  "dependencies": [
+    {"root": "source", "path": "src/aof.zig", "start": "            /// Store the number of unflushed entries - that is, calls to write() without", "end": "            writing: struct { unflushed: u64 },"},
+    {"root": "source", "path": "src/aof.zig", "start": "        pub fn write(self: *AOF, message: *const Message.Prepare) !void {", "end": "            self.state.writing.unflushed = 0;"},
+    {"root": "source", "path": "src/aof.zig", "start": "                if (it.validate_chain) {", "end": "                it.last_checksum = header.checksum;"},
+    {"root": "source", "path": "src/aof.zig", "start": "            var output_aof = try AOF.init(io, output_path);", "end": "            output_aof.close();"},
+    {"root": "source", "path": "src/config.zig", "start": "    journal_slot_count: u32 = 1024,", "end": "    message_size_max: u32 = 1 * MiB,"}
+  ],
+  "evidence": [
+    "confirmation/CR-D-28/investigation.md",
+    "confirmation/CR-D-28/repro-run.log",
+    "confirmation/CR-D-28/suggested-fix.patch",
+    "repro/test_bugCR-D-28_aof_merge_aborts.py"
+  ]
+}

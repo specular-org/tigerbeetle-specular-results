@@ -1,0 +1,31 @@
+{
+  "id": "CR-D-29",
+  "title": "aof merge drops all later entries of a file after one damaged size field and exits with code 0",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "Iterator.next compares the bytes read with the size field from disk before it checks the magic number and the header checksum. merge treats the resulting AOFShortRead as a truncated last entry and stops reading the file instead of skipping to the next magic number.",
+  "trigger": "An AOF entry in the middle of a file has a size that is too large: the server stopped on a full volume after writing fewer than 116 bytes of an entry and later appended to the same file, or a disk fault changed the field.",
+  "consequence": "aof merge writes an AOF without any later entry, reports it as validated and exits with code 0. A cluster recovered from it lacks acknowledged accounts and transfers.",
+  "sites": ["src/aof.zig:Iterator.next", "src/aof.zig:merge"],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The server reopens an existing AOF by seeking to its end and does not remove an incomplete entry.",
+    "A failed AOF write stops the replica, so a partial entry can stay in the file.",
+    "No other input of the same merge has an intact copy of the later entries."
+  ],
+  "dependencies": [
+    {"root": "source", "path": "src/aof.zig", "start": "pub const AOFEntry = extern struct {", "end": "    pub fn header(self: *AOFEntry) *Header.Prepare {"},
+    {"root": "source", "path": "src/aof.zig", "start": "            pub fn next(it: *Iterator, target: *AOFEntry) !?*AOFEntry {", "end": "const testing = std.testing;"},
+    {"root": "source", "path": "src/stdx/io/common.zig", "start": "pub fn aof_blocking_open(io_std: std.Io, dir_fd: posix.fd_t, path: []const u8) !posix.fd_t {", "end": "/// Returns a cryptographically random array of bytes, see `crypto_random_bytes`."},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "            // Synchronously record this request in our AOF. This can be used for disaster recovery", "end": "                aof.write(prepare) catch @panic(\"aof failure\");"}
+  ],
+  "evidence": [
+    "confirmation/CR-D-29/investigation.md",
+    "confirmation/CR-D-29/repro-run.log",
+    "confirmation/CR-D-29/merge-single.log",
+    "confirmation/CR-D-29/fix-1-merge.patch",
+    "confirmation/CR-D-29/fix-2-merge-next-and-test.patch",
+    "repro/test_bugCR-D-29_aof_merge_drops_tail.py"
+  ]
+}

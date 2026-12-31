@@ -1,0 +1,68 @@
+{
+  "id": "CR-D-54",
+  "title": "Two replicas stay disconnected, and the cluster can stop serving, when only the lower-numbered one cannot open connections",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "A replica dials only the replicas that come after it in --addresses (tick_connect, and an assertion in connect_connection), and there is no fallback in the other direction. The address list is copied once at the start and never updated.",
+  "trigger": "The lower-numbered replica of a pair cannot open TCP connections to the higher-numbered one, although the higher-numbered one could open connections to it, for example because of a one-way firewall rule. Already reported upstream as #74 and #3925 (closed as not planned): a replica with a higher number moves to a new address while the others keep running with the old one.",
+  "consequence": "The pair has no connection for as long as the condition lasts, also across restarts. If the pair is needed for a quorum, the cluster does not commit and clients wait without a reply or an error: 2 replicas at once, 3 replicas after one crash, 6 replicas after two crashes if the lowest-numbered host cannot connect to any other. No wrong or lost data was observed.",
+  "sites": [
+    "src/message_bus.zig:tick_connect",
+    "src/message_bus.zig:connect_connection",
+    "src/message_bus.zig:init"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "There is one TCP connection per pair of replicas, and it carries messages in both directions; no replica forwards the messages of a pair that is not connected.",
+    "Only new connections are blocked, and only from the lower- to the higher-numbered host; the opposite direction is open. The documentation does not say which direction has to be open.",
+    "The accept side takes a connection from a replica with any number, so the higher-numbered replica could establish the link if it dialed.",
+    "Masked if the other replicas suffice for the quorums: with 6 replicas and one affected pair, the failover after two crashes took 12.8 to 19.4 s in place of 6.7 s, and then succeeded.",
+    "The dial order is deliberate (review of upstream pull request 6), with the assumption that no NAT is in the way. A developer's review comment in upstream pull request 3206 describes the mechanism for an outdated address list. No upstream text describes the one-way case.",
+    "Reproduced on Linux 5.15 with network namespaces and iptables, with an unmodified binary, with --development and with production settings."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn tick_connect(bus: *MessageBus) void {",
+      "end": "        fn tick_accept(bus: *MessageBus) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn connect_connection(bus: *MessageBus, connection: *Connection, replica: u8) void {",
+      "end": "        fn connect_timeout_callback("
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "            const replicas_addresses = try allocator.alloc(Address, options.configuration.len);",
+      "end": "            stdx.copy_disjoint(.exact, Address, replicas_addresses, options.configuration);"
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        pub fn send_message_to_replica(bus: *MessageBus, replica: u8, message: *Message) void {",
+      "end": "        /// Try to send the message to the client with the given id."
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn recv_update_peer(bus: *MessageBus, connection: *Connection, peer: vsr.Peer) bool {",
+      "end": "        fn recv_buffer_advance(bus: *MessageBus, connection: *Connection, bytes: u32) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "pub fn quorums(replica_count: u8) struct {",
+      "end": "test \"quorums\" {"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-54/investigation.md",
+    "repro/test_bugCR-D-54_one_way_dial.py",
+    "confirmation/CR-D-54/repro-output.txt",
+    "confirmation/CR-D-54/repro-output-production.txt"
+  ]
+}

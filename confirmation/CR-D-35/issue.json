@@ -1,0 +1,74 @@
+{
+  "id": "CR-D-35",
+  "title": "A failed socket creation while connecting aborts the client process",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "tick_connect asserts connections_used >= the number of replicas right after connect(), but connect_connection deliberately returns without using a connection when socket creation fails.",
+  "trigger": "A client needs a new socket (first connect, lost connection, or retry while a replica is down) and socket() fails, for example with EMFILE because the application uses all its file descriptors.",
+  "consequence": "The assertion fails on the client's IO thread and SIGABRT kills the process that embeds the client. Requests in flight get no result.",
+  "sites": [
+    "src/message_bus.zig:tick_connect",
+    "src/message_bus.zig:connect_connection"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Published client libraries are built in ReleaseSafe, so assertions are enabled.",
+    "socket() can fail at run time (EMFILE, ENFILE, ENOBUFS, ENOMEM), and nothing between the client tick and socket() prevents or handles that.",
+    "On a reconnect the client first closes its old socket. Another thread must take that descriptor before the next 10 ms tick, as a busy listener does. The first connect has no such window."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn tick_connect(bus: *MessageBus) void {",
+      "end": "        fn tick_accept(bus: *MessageBus) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn connect(bus: *MessageBus, replica: u8) void {",
+      "end": "        // Termiante a client or unknown connection to make space for an"
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn connect_connection(bus: *MessageBus, connection: *Connection, replica: u8) void {",
+      "end": "        fn connect_timeout_callback("
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn terminate_close(bus: *MessageBus, connection: *Connection) void {",
+      "end": "        pub fn get_message("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        pub fn tick(self: *Client) void {",
+      "end": "        /// Registers a session with the cluster for the client, if this has not yet been done."
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/context.zig",
+      "start": "        fn io_thread(self: *Context) void {",
+      "end": "        /// Cancel the current inflight request (and the entire batched linked list of batches),"
+    },
+    {
+      "root": "source",
+      "path": "src/stdx/io/linux_epoll.zig",
+      "start": "    pub fn open_socket_tcp(",
+      "end": "    /// Closes a socket opened by the IO instance."
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-35/investigation.md",
+    "repro/test_bugCR-D-35_socket_failure_aborts_client.py",
+    "confirmation/CR-D-35/logs/run-pristine.out",
+    "confirmation/CR-D-35/logs/run-fixed.out",
+    "confirmation/CR-D-35/logs/backtrace.txt",
+    "confirmation/CR-D-35/logs/fuzzer.txt",
+    "confirmation/CR-D-35/fix.patch",
+    "confirmation/CR-D-35/fuzzer-socket-errors.patch"
+  ]
+}

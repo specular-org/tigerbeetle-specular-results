@@ -1,0 +1,31 @@
+diff --git a/src/stdx/io/darwin.zig b/src/stdx/io/darwin.zig
+index 5b991dddc..8e37eebb1 100644
+--- a/src/stdx/io/darwin.zig
++++ b/src/stdx/io/darwin.zig
+@@ -680,7 +680,11 @@ pub const IO = struct {
+         );
+     }
+ 
+-    pub const SendError = error{ConnectionRefused} || posix.SendError;
++    pub const SendError = error{
++        ConnectionRefused,
++        AddressNotAvailable,
++        SocketNotConnected,
++    } || posix.SendError;
+ 
+     pub fn send(
+         self: *IO,
+@@ -723,10 +727,10 @@ pub const IO = struct {
+                         error.NameTooLong => unreachable,
+                         error.FileNotFound => unreachable,
+                         error.NotDir => unreachable,
+-                        error.NetworkUnreachable => unreachable,
+-                        error.AddressNotAvailable => unreachable,
+-                        error.SocketNotConnected => unreachable,
+                         error.UnreachableAddress => unreachable,
++                        // The route, the local address or the connection can go away at any time
++                        // after connect(), so NetworkUnreachable, AddressNotAvailable and
++                        // SocketNotConnected are ordinary runtime errors: leave them to the caller.
+                         else => |e| return e,
+                     };
+                 }

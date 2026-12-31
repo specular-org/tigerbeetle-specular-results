@@ -1,0 +1,94 @@
+{
+  "id": "CR-D-43",
+  "title": "Rust create_transfers returns Err(ClientEvicted), documented as \"not processed\", but the pending transfer still executes",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "The keepalive path answers no_session as soon as a session is evicted, without checking whether the client still has a request in the pipeline, as the request path does. tb_client completes the pending request with client_evicted. The replica executes the request later. The Rust client documentation defines any Error, including ClientEvicted and ClientClosed, as 'none of the events were processed'.",
+  "trigger": "A client's session is evicted while its create_transfers request waits in the primary's queue or pipeline, and its 30 s keepalive reaches the primary before the request executes. A second path: the reply is lost with the connection and the session is evicted before the client reconnects.",
+  "consequence": "A Rust application is told that the transfer was not processed, and the transfer executes. A payment recorded as not made is debited; a payment made again with a new id is debited twice. The transfers are permanent. A retry with the same id returns Exists and is safe.",
+  "sites": [
+    "src/clients/rust/src/lib.rs:create_transfers",
+    "src/clients/rust/src/lib.rs:Error",
+    "src/vsr/replica.zig:ignore_ping_client",
+    "docs/reference/sessions.md:43"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The session table (clients_max, 64) is full, and the evicted session is the least recently used one.",
+    "Client and server are release 0.17.6 or later, where a keepalive from an evicted client is answered with no_session. The lost-reply path does not depend on the release.",
+    "The application relies on the Rust documentation instead of repeating the transfer with the same id or looking it up."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/clients/rust/src/lib.rs",
+      "start": "    /// Create one or more transfers.",
+      "end": "    pub fn create_transfers("
+    },
+    {
+      "root": "source",
+      "path": "src/clients/rust/src/lib.rs",
+      "start": "/// Errors that occur prior to the server processing a batch of operations.",
+      "end": "impl std::error::Error for Error {}"
+    },
+    {
+      "root": "source",
+      "path": "src/clients/rust/src/conversions.rs",
+      "start": "impl From<u8> for Error {",
+      "end": "impl From<Error> for u8 {"
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/context.zig",
+      "start": "        fn batch_cancel(self: *Context, batch_list: *Batch) void {",
+      "end": "        fn batch_enqueue(self: *Context, batch: *Batch) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/context.zig",
+      "start": "        fn client_eviction_callback(client: *Client, eviction: *const Message.Eviction) void {",
+      "end": "        fn client_result_callback("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn client_table_entry_create(self: *Replica, reply: *Message.Reply) void {",
+      "end": "        /// Construct a View message, including attached headers from the current log_view."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_ping_client(self: *Replica, message: *const Message.PingClient) bool {",
+      "end": "        fn ignore_prepare_ok(self: *Replica, message: *const Message.PrepareOk) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            } else if (self.pipeline.queue.message_by_client(message.header.client)) |_| {",
+      "end": "        fn on_request_repeat_reply("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "    fn message_by_client(pipeline: PipelineQueue, client_id: u128) ?*const Message {",
+      "end": "    fn contains_operation(pipeline: PipelineQueue, operation: vsr.Operation) bool {"
+    },
+    {
+      "root": "source",
+      "path": "docs/reference/sessions.md",
+      "start": "- After a session is evicted by the cluster, no future requests from that session will ever execute.",
+      "end": "  requires [using `id`s to idempotently retry events](../coding/reliable-transaction-submission.md)."
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-43/investigation.md",
+    "confirmation/CR-D-43/reproduction.md",
+    "repro/test_bugCR-D-43_rust_client.rs",
+    "repro/test_bugCR-D-43_evicted_inflight_request.py",
+    "confirmation/CR-D-43/logs/final/rust.log",
+    "confirmation/CR-D-43/logs/final/controlled.log",
+    "confirmation/CR-D-43/logs/final/lost-reply.log",
+    "confirmation/CR-D-43/logs/client_closed.log"
+  ]
+}

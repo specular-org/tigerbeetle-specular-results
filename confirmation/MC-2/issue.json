@@ -1,0 +1,126 @@
+{
+  "id": "MC-2",
+  "title": "After a power loss during writes, two of three healthy replicas can refuse to join any view and the cluster never serves requests again",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "Journal.torn_prepares does not truncate a torn prepare if the slot's redundant header is a valid reserved one: it returns without truncating anything. But a replica never acknowledges an op before that op's own redundant header is on disk, so such a prepare was never acknowledged. In a new log every slot still has the reserved header from format. In a wrapped log Journal.set_header_as_dirty replaces the header of a queued op in memory by a valid reserved one, and the header write of a neighbouring op persists the whole 16-header sector before the queued op's prepare is written.",
+  "trigger": "One power loss of all machines (or of the only one) while a prepare is being written. New log (first 1024 ops): any torn prepare is enough, also with a single client. Wrapped log (since 0.16.25): the torn op's header shares a sector with an op that was written while the torn one was queued. No disk fault and no lost acknowledged write is needed.",
+  "consequence": "Three replicas: every affected replica starts in recovering_head and ignores view-change messages and client requests. With two affected replicas no view ever starts; restarts and `tigerbeetle recover` do not help. One replica: the process exits with WALCorrupt on every start.",
+  "sites": [
+    "src/vsr/journal.zig:set_header_as_dirty",
+    "src/vsr/journal.zig:torn_prepares",
+    "src/vsr/journal.zig:write_prepare_header",
+    "src/vsr/replica.zig:op_head_certain",
+    "src/vsr/replica.zig:JVQuorum.quorum_headers"
+  ],
+  "actions": [],
+  "invariants": [
+    "ViewChangeCompletesWithAll"
+  ],
+  "premises": [
+    "A replica sends prepare_ok only after the prepare and its redundant header are on disk.",
+    "The redundant header of a slot is written together with the 15 other headers of its 4 KiB sector, taken from headers_redundant in memory.",
+    "A slot that may hold an acknowledged but corrupt prepare gets an INVALID redundant header until it is repaired or removed; a VALID reserved header only means never written, removed, or replaced.",
+    "A valid reserved header in a slot means: never written since format, removed (truncated or no longer needed), or replaced while the next op was queued. In all these cases the replica may nack the op.",
+    "A 1 MiB prepare write can be persisted partially when the power fails; acknowledged writes survive; a 4 KiB sector write is atomic.",
+    "The only way out of recovering_head is a view message of a normal primary, which needs a view-change quorum.",
+    "All replicas lose power at about the same time, e.g. they share a power domain; or there is only one replica."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        /// Returns the slots that are safe to truncate.",
+      "end": "        fn recover_slot(journal: *Journal, slot: Slot, case: *const Case) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn recover_slot(journal: *Journal, slot: Slot, case: *const Case) void {",
+      "end": "        /// Repair the redundant headers for slots with decision=fix, one sector at a time."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        pub fn remove_entry(journal: *Journal, slot: Slot) void {",
+      "end": "        /// `write_prepare` uses `write_sectors` to prevent concurrent disk writes."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn write_prepare_header(write: *Journal.Write) void {",
+      "end": "        fn write_prepare_release("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn header_sector(",
+      "end": "        pub fn writing(journal: *Journal, header: *const Header.Prepare) Writing {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "                if (self.journal.faulty.count > 0) return error.WALCorrupt;",
+      "end": "                        self.transition_to_recovering_head_from_recovering_status();"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn op_head_certain(self: *const Replica) bool {",
+      "end": "        /// The op of the highest checkpointed prepare."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_request_message(self: *Replica, message: *Message.Request) bool {",
+      "end": "            // A buggy client may send a view higher than one the cluster has seen. Err on the side"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_exit_view_message(",
+      "end": "        /// Returns the index into the configuration of the primary for a given view."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "    fn quorum_headers(jv_quorum: JVQuorumMessages, options: struct {",
+      "end": "    /// Iterate the consecutive headers of a set of (same-log_view) JVs, from high-to-low op."
+    },
+    {
+      "root": "work",
+      "path": "spec/base.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_wal_recovery_queued_live.cfg"
+    }
+  ],
+  "evidence": [
+    "repro/test_bugMC-2_power_loss.py",
+    "repro/test_bugMC-2_disk.c",
+    "repro/test_bugMC-2_replica_test.patch",
+    "confirmation/MC-2/investigation.md",
+    "confirmation/MC-2/evidence/long.log",
+    "confirmation/MC-2/evidence/rate125.log",
+    "confirmation/MC-2/evidence/solo0.log",
+    "confirmation/MC-2/evidence/final.log",
+    "confirmation/MC-2/evidence/finalsolo.log",
+    "confirmation/MC-2/evidence/solorestart.log",
+    "confirmation/MC-2/evidence/solorestart-new.log",
+    "confirmation/MC-2/evidence/firstwrap1.log",
+    "confirmation/MC-2/evidence/firstwrapsolo.log",
+    "confirmation/MC-2/evidence/firstwrap500.log",
+    "confirmation/MC-2/evidence/fixed125.log",
+    "confirmation/MC-2/evidence/fixedsolo.log",
+    "confirmation/MC-2/evidence/combined125.log",
+    "confirmation/MC-2/evidence/combinedsolo.log",
+    "confirmation/MC-2/evidence/fix-and-tests.patch",
+    "confirmation/MC-2/evidence/fix-combined-with-pr3901.patch",
+    "spec/output/MC_hunt_wal_recovery_queued_live.bfs1.out"
+  ]
+}

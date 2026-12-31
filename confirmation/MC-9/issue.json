@@ -1,0 +1,120 @@
+{
+  "id": "MC-9",
+  "title": "Replica panics after a state sync when it is asked for a reply that it is still writing to disk",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "A state sync does not wait for reply writes in progress. client_sessions_open_callback marks every reply in the synced range as faulty without checking whether exactly this reply is being written. read_reply_sync asserts that a slot is not faulty if the write in progress matches the session table.",
+  "trigger": "A replica that was cut off commits an op from its log and starts to write the reply, then syncs to a newer checkpoint whose session table still names that reply. The write outlasts the sync, and a get_reply from another replica or a repeated client request asks for the reply.",
+  "consequence": "The replica process ends with 'panic: reached unreachable code' (src/vsr/client_replies.zig:176). The replica is down until it is restarted; after a restart it recovers.",
+  "sites": [
+    "src/vsr/client_replies.zig:176",
+    "src/vsr/replica.zig:1010",
+    "src/vsr/replica.zig:10557",
+    "src/vsr/replica.zig:3241",
+    "src/vsr/replica.zig:6710"
+  ],
+  "actions": [
+    "MCOnPrepare",
+    "MCOnView",
+    "MCSyncCancelDone",
+    "MCOpenGrid"
+  ],
+  "invariants": [
+    "ReplyWriteConsistent"
+  ],
+  "premises": [
+    "A state sync only waits for grid I/O. A normal checkpoint also waits for reply writes (ClientReplies.checkpoint).",
+    "Reply headers are deterministic, so the synced session table has the same checksum as the reply that the replica writes itself.",
+    "The client of the op has no newer committed request in the new checkpoint (idle client, ended client, or client that still waits for the reply).",
+    "The write of the reply takes longer than the superblock update and the fetch of the session table: about 0.2 to 0.7 s in the simulator with fast disks and links.",
+    "The replica's own reply repair ends the bad state after 70 to 650 ms, so the panic needs a get_reply or a repeated request in that time.",
+    "Releases are built with ReleaseSafe, so assertions are active in production."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/client_replies.zig",
+      "start": "        pub fn reply_durable(",
+      "end": "        /// Caller must check read_reply_sync() first."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client_replies.zig",
+      "start": "        pub fn write_reply(",
+      "end": "        // Wait until all writes with trigger=commit are done, and then invoke the callback."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn client_sessions_open_callback(client_sessions_checkpoint: *CheckpointTrailer) void {",
+      "end": "            self.state_machine.open(state_machine_open_callback);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_view_set_checkpoint(self: *Replica, message: *Message.View) bool {",
+      "end": "        fn on_view_set_journal(self: *Replica, message: *const Message.View) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn sync_superblock_update_start(self: *Replica) void {",
+      "end": "            const sync_op_max ="
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_get_reply(self: *Replica, message: *const Message.GetReply) void {",
+      "end": "        fn on_get_reply_read_callback("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_request_repeat_reply(",
+      "end": "        fn on_request_repeat_reply_callback("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_request_message_backup(self: *Replica, message: *Message.Request) void {",
+      "end": "        fn ignore_request_message_duplicate(self: *Replica, message: *const Message.Request) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_repair_message(self: *Replica, message: *const Message) bool {",
+      "end": "        fn ignore_request_message(self: *Replica, message: *Message.Request) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_reply(self: *Replica, message: *Message.Reply) void {",
+      "end": "            self.client_replies.write_reply(slot, message, .repair);"
+    },
+    {
+      "root": "work",
+      "path": "spec/base.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/Schedules.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_checkpoint_sync_reply_writes.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-9/investigation.md",
+    "repro/test_bugMC-9_sync_reply_write.zig",
+    "repro/test_bugMC-9_sync_reply_write.sh",
+    "confirmation/MC-9/logs/final-1-default.log",
+    "confirmation/MC-9/logs/final-2-controls-long_log-sweep.log",
+    "confirmation/MC-9/logs/trace-peer.log",
+    "confirmation/MC-9/logs/trace-client.log"
+  ]
+}

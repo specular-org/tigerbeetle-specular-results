@@ -1,0 +1,111 @@
+{
+  "id": "MC-14",
+  "title": "Expiring pending transfers keep a primary without a synchronized clock in office, and no client request is served",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "on_request() drops client requests and starts primary_abdicate_timeout when the primary has no synchronized clock. Pulses (client == 0) skip that check, so the primary keeps preparing them. Every new prepare_ok clears primary_abdicating and resets the timer, and the quorum of the only prepare stops it. So the prepare_oks of the pulses cancel the abdication.",
+  "trigger": "The primary loses its synchronized clock but still replicates (the clocks it can hear disagree with its own, or its pongs are lost), while pending transfers that were created before expire less than about 11 s apart.",
+  "consequence": "Every client request, reads included, waits without a reply or an error, although a healthy backup could take over within about 12 s. It ends when the transfers stop expiring that often, or when the faults are repaired.",
+  "sites": [
+    "src/vsr/replica.zig:on_request",
+    "src/vsr/replica.zig:on_prepare_ok",
+    "src/vsr/replica.zig:on_pulse_timeout",
+    "src/vsr/replica.zig:pulse_enabled",
+    "src/vsr/replica.zig:primary_pipeline_prepare",
+    "src/vsr/replica.zig:on_primary_abdicate_timeout"
+  ],
+  "actions": [
+    "MCPulseStart",
+    "MCClockLost",
+    "MCPulseOk",
+    "MCOnAbdicateTimeout",
+    "MCPulseCommit"
+  ],
+  "invariants": [
+    "PrimaryServesOrSteps"
+  ],
+  "premises": [
+    "The clock quorum is the replication quorum, so a network partition alone does not trigger this: the clocks must also disagree, or the pongs to the primary must be lost.",
+    "No new pending transfer can be created while requests are dropped, so the duration is bounded by the timeouts of the transfers that exist.",
+    "Reproduced with 3 replicas, development build, expiries 5 s and 11 s apart. With 15 s the primary abdicates.",
+    "primary_abdicate_timeout is 10 s, and the backups give up a silent idle primary after about 1.5 s."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_request(self: *Replica, message: *Message.Request) void {",
+      "end": "        fn on_prepare(self: *Replica, message: *Message.Prepare) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_prepare_ok(self: *Replica, message: *Message.PrepareOk) void {",
+      "end": "        fn on_reply(self: *Replica, message: *Message.Reply) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_primary_abdicate_timeout(self: *Replica) void {",
+      "end": "        fn on_commit_message_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_pulse_timeout(self: *Replica) void {",
+      "end": "        fn on_upgrade_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn primary_pipeline_prepare(self: *Replica, request: Request) void {",
+      "end": "        fn primary_pipeline_pending(self: *const Replica) ?*const Prepare {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_commit(self: *Replica, now: Instant) void {",
+      "end": "        fn send_request_upgrade_to_self(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/clock.zig",
+      "start": "pub fn realtime_synchronized(self: *Clock) ?i64 {",
+      "end": "pub fn round_trip_time_median_ns(self: *const Clock) ?u64 {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/clock.zig",
+      "start": "pub fn tick(self: *Clock) void {",
+      "end": "fn synchronize(self: *Clock) void {"
+    },
+    {
+      "root": "work",
+      "path": "spec/base.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/Schedules.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_time_pulse_live.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-14/investigation.md",
+    "repro/test_bugMC-14_pulse_keeps_primary.py",
+    "confirmation/MC-14/logs/definitive/A_clock.console.txt",
+    "confirmation/MC-14/logs/definitive/B_pongs.console.txt",
+    "confirmation/MC-14/logs/definitive/C_fix_clock.console.txt",
+    "confirmation/MC-14/logs/definitive/D_fix_pongs.console.txt",
+    "confirmation/MC-14/logs/definitive/E_cadence11.console.txt",
+    "confirmation/MC-14/logs/definitive/F_cadence15.console.txt",
+    "confirmation/MC-14/candidate_fix.patch",
+    "spec/output/MC_hunt_time_pulse_live.bfs1.out"
+  ]
+}

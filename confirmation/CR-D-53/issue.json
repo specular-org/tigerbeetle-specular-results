@@ -1,0 +1,31 @@
+{
+  "id": "CR-D-53",
+  "title": "One temporary disk write error stops the replica instead of being retried",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "Storage.on_write panics on EIO, on ETIMEDOUT (reported by the Linux backend as error.Unexpected) and on a write of 0 bytes, without a retry.",
+  "trigger": "One data file write fails once with EIO or ETIMEDOUT, or returns 0 bytes, on storage that is healthy before and after it.",
+  "consequence": "The replica process aborts and stays down until something outside TigerBeetle restarts it. A single-replica cluster stops serving; a 3-replica cluster stops after one such error on each of two replicas. No data was lost in the runs.",
+  "sites": ["src/storage.zig:on_write", "src/stdx/io/linux.zig:Completion.complete"],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "A write error that reaches the application can be temporary, for example after an I/O timeout on remote block storage, which docs/operating/hardware.md allows.",
+    "Nothing inside TigerBeetle restarts a replica. Other replicas or an external supervisor hide or shorten the outage.",
+    "The systemd recipe starts a single-node cluster and sets no Restart= option.",
+    "That real devices return 0 bytes for a write rests on the comment in src/storage.zig only."
+  ],
+  "dependencies": [
+    {"root": "source", "path": "src/storage.zig", "start": "        fn on_write(self: *Storage, completion: *IO.Completion, result: IO.WriteError!usize) void {", "end": "        pub fn flush_sectors("},
+    {"root": "source", "path": "src/stdx/io/linux.zig", "start": "                .write => {", "end": "                .next_tick => {"},
+    {"root": "source", "path": "docs/operating/deploying/systemd.md", "start": "Type=exec", "end": "WantedBy=multi-user.target"}
+  ],
+  "evidence": [
+    "confirmation/CR-D-53/investigation.md",
+    "repro/test_bugCR-D-53_write_error_panic.py",
+    "confirmation/CR-D-53/logs/final_run.log",
+    "confirmation/CR-D-53/logs/release_run.log",
+    "confirmation/CR-D-53/logs/debug_run.log",
+    "confirmation/CR-D-53/logs/prior_report_scan.txt"
+  ]
+}

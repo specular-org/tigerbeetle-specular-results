@@ -1,0 +1,126 @@
+{
+  "id": "MC-5",
+  "title": "Connected view-change quorum never elects a primary after a replica crashes between the two WAL writes of a re-prepared op",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "WAL recovery compares the redundant header and the prepare of a slot only with each other. If they have the same op and different views (case @O), it marks the slot faulty, although the durable log_view shows that the old-view header is stale. The same happens if the new prepare is torn (case @C), because torn_prepares() takes the old-view header for the newest op. At the head of the log this starts the replica in status=recovering_head, which ignores exit_view and join_view and leaves only on a view message from a primary.",
+  "trigger": "An op number is prepared again after a view change. A replica that still has the header of the old view on disk crashes after it wrote the new prepare and before it wrote the new header, with the new log_view durable in its superblock. The primary (or enough other replicas) is lost before the replica gets a view message.",
+  "consequence": "The remaining replicas are a view-change quorum (2 of 3, or 4 and even 5 of 6), are connected and have undamaged data files, but no primary is elected and no request completes until a lost replica returns. tigerbeetle recover cannot replace the lost replica because it needs a working cluster.",
+  "sites": [
+    "src/vsr/journal.zig:recovery_cases (@O, @C)",
+    "src/vsr/journal.zig:recover_slots",
+    "src/vsr/journal.zig:torn_prepares",
+    "src/vsr/replica.zig:op_head_certain",
+    "src/vsr/replica.zig:ignore_exit_view_message",
+    "src/vsr/replica.zig:ignore_view_change_message",
+    "src/vsr/replica.zig:jump_view"
+  ],
+  "actions": [
+    "OnPrepare",
+    "Crash",
+    "Restart"
+  ],
+  "invariants": [
+    "ViewChangeCompletes"
+  ],
+  "premises": [
+    "The crash leaves a completed prepare write and no header write. kill -9 is enough; no storage fault is needed.",
+    "The superblock already has view == log_view of the new view. If log_view < view, open() goes to view_change and the replica can vote.",
+    "Replicas that cannot vote (recovering_head) plus replicas that are down leave fewer than quorum_view_change voters: one of each with 3 replicas; for example two of the first and one of the second with 6.",
+    "The torn variant (case @C) was run with an injected tear, which stands for a power loss during the prepare write. It needs a request that differs from the old one and a log that has wrapped, otherwise the slot is faulty for another reason or not torn at all."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn recover_slots(journal: *Journal) void {",
+      "end": "        /// Repair the redundant headers for slots with decision=fix, one sector at a time."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        pub fn remove_entry(journal: *Journal, slot: Slot) void {",
+      "end": "        fn write_prepare_release("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "const recovery_cases = table: {",
+      "end": "const case_cut_torn = Case{"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_exit_view(self: *Replica, message: *Message.ExitView) void {",
+      "end": "        /// JV serves two purposes:"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_view(self: *Replica, message: *Message.View) void {",
+      "end": "        /// If the requested prepare has *not* been guaranteed by this replica, then send a nack."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_exit_view_message(",
+      "end": "        /// Returns the index into the configuration of the primary for a given view."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn op_head_certain(self: *const Replica) bool {",
+      "end": "        /// The op of the highest checkpointed prepare."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn transition_to_recovering_head_from_recovering_status(self: *Replica) void {",
+      "end": "        fn transition_to_normal_from_recovering_head_status(self: *Replica, view_new: u32) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn jump_view(self: *Replica, header: *const Header) void {",
+      "end": "        // Criteria for caching:"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "    pub fn view_for_op(headers: ViewChangeHeadersSlice, op: u64, log_view: u32) ViewRange {",
+      "end": "test \"Headers.ViewChangeSlice.view_for_op\" {"
+    },
+    {
+      "root": "work",
+      "path": "spec/base.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_wal_recovery_head_live.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-5/investigation.md",
+    "repro/test_bugMC-5_two_view_slot_blocks_view_change.py",
+    "repro/test_bugMC-5_crashpoint.c",
+    "confirmation/MC-5/logs/L0_random_3.txt",
+    "confirmation/MC-5/logs/L0_random_3_wide.txt",
+    "confirmation/MC-5/logs/L0_random_6.txt",
+    "confirmation/MC-5/logs/L1_exact_3.txt",
+    "confirmation/MC-5/logs/L1_exact_6.txt",
+    "confirmation/MC-5/logs/L1_exact_3_long.txt",
+    "confirmation/MC-5/logs/base_exact_3.txt",
+    "confirmation/MC-5/logs/base_exact_6.txt",
+    "confirmation/MC-5/logs/L2_torn_3.txt",
+    "confirmation/MC-5/logs/L2_torn_6.txt",
+    "confirmation/MC-5/suggested_fix.patch",
+    "confirmation/MC-5/logs/fix_exact_3.txt",
+    "confirmation/MC-5/logs/fix_exact_6.txt",
+    "confirmation/MC-5/logs/fix_torn_3.txt",
+    "confirmation/MC-5/logs/fix_torn_6.txt"
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "id": "CR-D-6",
+  "title": "A replica rebuilt with tigerbeetle recover after an early cluster upgrade panics on every start until the cluster's third checkpoint",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "`tigerbeetle recover` tags the root checkpoint of the new data file with the release of the running binary. The release is part of the checkpoint id, so the root id differs from the one that the cluster's first two checkpoints and its prepares 960..1919 refer to.",
+  "trigger": "The cluster was formatted with an older release, has been upgraded since, and has not completed its third checkpoint (op 2879, taken when op 2911 commits). An operator rebuilds a lost replica with `tigerbeetle recover`, using the release that the cluster runs.",
+  "consequence": "`tigerbeetle start` on the recovered data file aborts every time (replica.zig:7985 or superblock.zig:1057). The cluster stays without the lost replica, and the loss of one more replica of three stops client requests.",
+  "sites": [
+    "src/tigerbeetle/main.zig:command_reformat",
+    "src/vsr/superblock.zig:VSRState.root",
+    "src/vsr/superblock.zig:view_change",
+    "src/vsr/replica.zig:repair_header"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Production configuration: checkpoints at ops 959, 1919 and 2879.",
+    "The cluster accepts the recovery client because its release equals the release of the cluster.",
+    "Neither `recover` nor `start` compares the release or the root checkpoint id with the cluster.",
+    "Recovering with the release of the initial format works while the installed binary bundles that release."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/tigerbeetle/main.zig",
+      "start": "fn command_reformat(",
+      "end": "fn reformat_client_eviction_callback("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/superblock.zig",
+      "start": "        pub fn root(options: struct {",
+      "end": "        pub fn assert_internally_consistent(state: VSRState) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/superblock.zig",
+      "start": "    pub fn checkpoint_id(superblock: *const SuperBlockHeader) u128 {",
+      "end": "    pub fn parent_checkpoint_id(superblock: *const SuperBlockHeader) u128 {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/superblock.zig",
+      "start": "        pub fn view_change(",
+      "end": "        pub fn grid_size_limit(superblock: *const SuperBlock) usize {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_view_set_checkpoint(self: *Replica, message: *Message.View) bool {",
+      "end": "        fn on_view_set_journal(self: *Replica, message: *const Message.View) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn checkpoint_id_for_op(self: *const Replica, op: u64) ?u128 {",
+      "end": "        /// Returns the oldest op that the replica must/(is permitted to) repair."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn repair_header(self: *Replica, header: *const Header.Prepare) bool {",
+      "end": "        /// If we repair this header, would this connect the hash chain through to the latest op?"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "pub const Checkpoint = struct {",
+      "end": "test \"Checkpoint ops diagram\" {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica_reformat.zig"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-6/investigation.md",
+    "repro/test_bugCR-D-6_recover_after_upgrade.py",
+    "confirmation/CR-D-6/logs/run_official.log",
+    "confirmation/CR-D-6/logs/run_head.log",
+    "confirmation/CR-D-6/logs/run_disk.log",
+    "confirmation/CR-D-6/logs/run_prototype.log",
+    "confirmation/CR-D-6/logs/prototype_fix.patch",
+    "confirmation/CR-D-6/logs/run_recover_too_new.log"
+  ]
+}

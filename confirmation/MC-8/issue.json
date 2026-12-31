@@ -1,0 +1,120 @@
+{
+  "id": "MC-8",
+  "title": "Client waits forever for its reply because one unobtainable reply in a lower slot blocks the repair of all other client replies",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "repair() requests one missing client reply per call and always the one in the lowest faulty slot (client_replies.faulty.first_set()). The bit of this slot is cleared only when the reply is written. If no running peer can provide it, the same request is repeated for ever and no other faulty slot is ever requested.",
+  "trigger": "A replica misses several client replies after a state sync, and the reply in the lowest of these slots cannot be obtained, for example because its sector is damaged on the only other running replica that stored it. The client that owns this slot has terminated or is idle, so the slot is not written again.",
+  "consequence": "Replies that a connected, healthy peer has on its disk are never fetched. A client that reaches only the lagging replica never gets the reply to its committed request. If the peer is lost later, these replies are lost for good and the client waits for ever, even with all remaining replicas connected.",
+  "sites": [
+    "src/vsr/replica.zig:repair",
+    "src/vsr/replica.zig:on_get_reply_read_callback",
+    "src/vsr/replica.zig:on_request_repeat_reply_callback"
+  ],
+  "actions": [
+    "MCCorruptReply",
+    "MCOpenGrid",
+    "MCReadReplyFails"
+  ],
+  "invariants": [
+    "RepliesEventuallyRepaired"
+  ],
+  "premises": [
+    "Latent sector errors in the client_replies zone are in the fault model (docs/concepts/safety.md, ClusterFaultAtlas in src/testing/storage.zig: up to 1 of 3 copies of a reply).",
+    "The session of a terminated client keeps its slot until it is evicted, which needs clients_max (64) sessions.",
+    "A peer that cannot read a requested reply does not answer (docs/internals/vsr.md, Repair Client Replies).",
+    "The client never times out and sends its request to the primary and to one random backup; a backup answers a repeated request only from its own copy of the reply.",
+    "Mask for some clients: a client that can reach the replica with the good copy gets its reply from there while this replica lives.",
+    "repair() is the only place that sends get_reply."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            if (self.superblock.working.vsr_state.sync_op_max > 0) {",
+      "end": "                            self.client_replies.faulty.set_value(entry_slot, entry_faulty);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_get_reply(self: *Replica, message: *const Message.GetReply) void {",
+      "end": "            log.debug(\"{f}: on_get_reply: sending reply to replica={} \" ++"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_journal_repair_timeout(self: *Replica) void {",
+      "end": "            self.journal_repair_message_budget.reap_expired_requests(self.clock.monotonic());"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn choose_any_other_replica(self: *Replica) u8 {",
+      "end": "            return other_replica;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            if (self.sync_content_done()) {",
+      "end": "            const storage_size: u64 = storage_size: {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_request_message_backup(self: *Replica, message: *Message.Request) void {",
+      "end": "                    log.debug(\"{f}: on_request: forwarding register to primary (view={})\", .{"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_request_repeat_reply(",
+      "end": "            self.send_reply_message_to_client(reply);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn repair(self: *Replica) void {",
+      "end": "                        .reply_checksum = entry.header.checksum,"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        pub fn sync_content_done(self: *const Replica) bool {",
+      "end": "        fn sync_grid_done(self: *const Replica) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        fn on_request_timeout(self: *Client) void {",
+      "end": "        /// The caller owns the returned message, if any, which has exactly 1 reference."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        fn send_request_with_hedging(self: *Client, message: *Message.Request) void {",
+      "end": "                self.send_message_to_replica(backup_random, message.base());"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client_replies.zig"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client_sessions.zig"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_checkpoint_sync_live.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-8/investigation.md",
+    "confirmation/MC-8/reproduction.md",
+    "repro/test_bugMC-8_reply_repair_blocked.py",
+    "confirmation/MC-8/logs/run4.out",
+    "confirmation/MC-8/logs/run5.out",
+    "confirmation/MC-8/logs/run6-direct-io.out",
+    "confirmation/MC-8/logs/analysis.txt",
+    "spec/output/MC_hunt_checkpoint_sync_live.bfs1.out"
+  ]
+}

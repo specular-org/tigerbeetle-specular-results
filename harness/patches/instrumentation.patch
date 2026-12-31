@@ -1,0 +1,1469 @@
+diff --git a/build.zig b/build.zig
+index 66cc52449378c4170432f87c78961c6c0b5dfa17..f6bc6dec53a2251baafaf931ade096f52110cca0 100644
+--- a/build.zig
++++ b/build.zig
+@@ -1075,6 +1075,16 @@ fn build_test(
+     steps.test_unit_build.dependOn(&b.addInstallArtifact(stdx_unit_tests, .{}).step);
+     steps.test_unit_build.dependOn(&b.addInstallArtifact(unit_tests, .{}).step);
+ 
++    // The cluster tests with a runner that executes a single test, for recording traces.
++    const tla_tests = b.addTest(.{
++        .name = "test-tla",
++        .root_module = unit_tests_module,
++        .filters = &.{ "Cluster:", "TLA:" },
++        .test_runner = .{ .path = b.path("src/vsr/tla_runner.zig"), .mode = .simple },
++    });
++    b.step("test:tla:build", "Build the cluster tests for recording TLA+ traces")
++        .dependOn(&b.addInstallArtifact(tla_tests, .{}).step);
++
+     const run_stdx_unit_tests = b.addRunArtifact(stdx_unit_tests);
+     const run_unit_tests = b.addRunArtifact(unit_tests);
+     run_stdx_unit_tests.setEnvironmentVariable("ZIG_EXE", b.graph.zig_exe);
+diff --git a/src/testing/cluster.zig b/src/testing/cluster.zig
+index ecc69bd52a0141d2568f7b8248230922f835c1da..320d99aae8713a538bb1e87f7d44f46c7c95ba48 100644
+--- a/src/testing/cluster.zig
++++ b/src/testing/cluster.zig
+@@ -27,6 +27,7 @@ const ManifestCheckerType = @import("cluster/manifest_checker.zig").ManifestChec
+ const JournalCheckerType = @import("cluster/journal_checker.zig").JournalCheckerType;
+ 
+ const vsr = @import("../vsr.zig");
++const tla = @import("../vsr/tla_trace.zig");
+ const format_writes_max = @import("../vsr/replica_format.zig").writes_max;
+ 
+ const MiB = stdx.MiB;
+@@ -442,6 +443,15 @@ pub fn ClusterType(comptime StateMachineType: anytype) type {
+                 .manifest_checker = manifest_checker,
+             };
+ 
++            // The first events of a trace are the restarts below.
++            if (tla.enabled) tla.cluster_start(.{
++                .cluster = options.cluster.cluster_id,
++                .replica_count = options.cluster.replica_count,
++                .pipeline_requests_limit = pipeline_requests_limit,
++                .release = options.cluster.releases[0].release,
++                .replica_upgrades = replica_upgrades,
++            });
++
+             for (cluster.replicas, 0..) |_, replica_index| {
+                 errdefer for (replicas[0..replica_index]) |*r| r.deinit(allocator);
+ 
+@@ -467,6 +477,7 @@ pub fn ClusterType(comptime StateMachineType: anytype) type {
+         }
+ 
+         pub fn deinit(cluster: *Cluster) void {
++            if (tla.enabled) tla.finish();
+             cluster.manifest_checker.deinit();
+             cluster.storage_checker.deinit(cluster.allocator);
+             cluster.state_checker.deinit();
+@@ -531,6 +542,7 @@ pub fn ClusterType(comptime StateMachineType: anytype) type {
+ 
+                 for (cluster.clients, cluster.client_eviction_reasons) |*client, eviction_reason| {
+                     if (client.* != null and eviction_reason != null) {
++                        if (tla.enabled) tla.flush();
+                         client.*.?.deinit(cluster.allocator);
+                         client.* = null;
+                     }
+@@ -608,6 +620,7 @@ pub fn ClusterType(comptime StateMachineType: anytype) type {
+ 
+             reformat.format() catch |err| fatal(.correctness, "reformat: {}", .{err});
+ 
++            if (tla.enabled) tla.begin_recover(replica_index, &cluster.storages[replica_index]);
+             reformat.deinit(cluster.allocator);
+             cluster.replica_reformats[replica_index] = null;
+             cluster.replica_health[replica_index] = .down;
+@@ -665,9 +678,17 @@ pub fn ClusterType(comptime StateMachineType: anytype) type {
+         pub fn replica_crash(cluster: *Cluster, replica_index: u8) void {
+             assert(cluster.replica_health[replica_index] == .up);
+ 
++            // The crash is not part of the event before it.
++            if (tla.enabled) tla.flush();
+             // Reset the storage before the replica so that pending writes can (partially) finish.
+             cluster.storages[replica_index].reset();
+ 
++            // The process of an upgrade ended with the event that called `release_execute()`.
++            if (tla.enabled) {
++                if (cluster.replica_upgrades[replica_index] == null) {
++                    tla.begin_crash(replica_index, &cluster.storages[replica_index]);
++                }
++            }
+             cluster.replicas[replica_index].deinit(cluster.allocator);
+             cluster.network.process_disable(.{ .replica = replica_index });
+             cluster.replica_health[replica_index] = .down;
+diff --git a/src/testing/storage.zig b/src/testing/storage.zig
+index 5626407af4aa61c6930b00dca4e8ded27d7c6c98..1488b2702d0cb70235a45f8de056757eacb2e35e 100644
+--- a/src/testing/storage.zig
++++ b/src/testing/storage.zig
+@@ -43,6 +43,7 @@ const stdx = @import("stdx");
+ const maybe = stdx.maybe;
+ const fuzz = stdx.fuzz;
+ const GridChecker = @import("./cluster/grid_checker.zig").GridChecker;
++const tla = @import("../vsr/tla_trace.zig");
+ 
+ const log = std.log.scoped(.storage);
+ 
+@@ -197,6 +198,10 @@ pub const Storage = struct {
+     /// This is used to disable faults during the replica's first startup.
+     faulty: bool = true,
+ 
++    /// The next write to this position is acknowledged, but its data is lost: the sectors keep
++    /// what they contained before. (A fault for the directed scenarios in `tla_scenarios.zig`.)
++    write_lost: ?struct { zone: vsr.Zone, offset: u64 } = null,
++
+     reads: stdx.PriorityQueueType(*Storage.Read, Storage.Read.less_than),
+     writes: stdx.PriorityQueueType(*Storage.Write, Storage.Write.less_than),
+     durable: struct {
+@@ -505,12 +510,7 @@ pub const Storage = struct {
+             if (sector_corrupt) {
+                 // Rather than corrupting the entire sector, inject a localized error.
+                 // (In some cases this will just corrupt sector padding.)
+-                // Inject the fault at a deterministic position (by using the pristine bytes as
+-                // consistent seed) so that read-retries don't resolve the corruption.
+-                const corrupt_seed: u64 = @bitCast(sector_bytes[0..@sizeOf(u64)].*);
+-                var corrupt_prng = stdx.PRNG.from_seed(corrupt_seed);
+-                const corrupt_byte = corrupt_prng.index(sector_bytes);
+-                sector_bytes[corrupt_byte] ^= corrupt_prng.bit(u8);
++                corrupt_sector(sector_bytes);
+             }
+ 
+             if (sector_uninitialized) {
+@@ -544,6 +544,43 @@ pub const Storage = struct {
+         read.callback(read);
+     }
+ 
++    /// Inject the fault at a deterministic position (by using the pristine bytes as
++    /// consistent seed) so that read-retries don't resolve the corruption.
++    fn corrupt_sector(sector_bytes: []u8) void {
++        const corrupt_seed: u64 = @bitCast(sector_bytes[0..@sizeOf(u64)].*);
++        var corrupt_prng = stdx.PRNG.from_seed(corrupt_seed);
++        const corrupt_byte = corrupt_prng.index(sector_bytes);
++        sector_bytes[corrupt_byte] ^= corrupt_prng.bit(u8);
++    }
++
++    /// For the trace: puts into `buffer` what a read would return now (without misdirected writes,
++    /// which the recorded tests do not use). Returns whether the sectors have ever been written.
++    pub fn tla_read(
++        storage: *const Storage,
++        zone: vsr.Zone,
++        offset_in_zone: u64,
++        buffer: []u8,
++    ) bool {
++        const offset_in_storage = zone.offset(offset_in_zone);
++        stdx.copy_disjoint(
++            .exact,
++            u8,
++            buffer,
++            storage.memory[offset_in_storage..][0..buffer.len],
++        );
++        var written = true;
++        var sectors = SectorRange.from_zone(zone, offset_in_zone, buffer.len);
++        const sectors_min = sectors.min;
++        while (sectors.next()) |sector| {
++            const sector_offset = (sector - sectors_min) * constants.sector_size;
++            if (storage.faulty and storage.faults.isSet(sector)) {
++                corrupt_sector(buffer[sector_offset..][0..constants.sector_size]);
++            }
++            written = written and storage.memory_written.isSet(sector);
++        }
++        return written;
++    }
++
+     fn read_sectors_fault_eligible(storage: *const Storage, read: *const Storage.Read) enum {
+         none,
+         corrupt,
+@@ -622,6 +659,18 @@ pub const Storage = struct {
+     }
+ 
+     fn write_sectors_finish(storage: *Storage, write: *Storage.Write) void {
++        // The change of the disk belongs to the event that the callback opens.
++        if (tla.enabled) tla.flush();
++        if (storage.write_lost) |lost| {
++            if (lost.zone == write.zone and lost.offset == write.offset) {
++                storage.write_lost = null;
++                if (tla.enabled) tla.write_lost();
++                storage.durable.writes_completed += @intFromBool(!write.zone.dsync());
++                write.callback(write);
++                return;
++            }
++        }
++
+         storage.write_sectors_finish_overlay_misdirect(write);
+ 
+         var sectors = SectorRange.from_zone(write.zone, write.offset, write.buffer.len);
+diff --git a/src/unit_tests.zig b/src/unit_tests.zig
+index f8bdb73162771a0e9063d8e324205d2fc47ada84..cb7123e35633d42986dc520d7d71ade8640603bd 100644
+--- a/src/unit_tests.zig
++++ b/src/unit_tests.zig
+@@ -62,6 +62,7 @@ comptime {
+     _ = @import("vsr/replica_test.zig");
+     _ = @import("vsr/superblock.zig");
+     _ = @import("vsr/superblock_quorums_fuzz.zig");
++    _ = @import("vsr/tla_scenarios.zig");
+ }
+ 
+ const quine =
+diff --git a/src/vsr/client.zig b/src/vsr/client.zig
+index 457487f0760e991cca9cf24b483908b4ff3acb71..464144000c8cdd98897a36d5f215b121db58da8d 100644
+--- a/src/vsr/client.zig
++++ b/src/vsr/client.zig
+@@ -14,6 +14,7 @@ const Message = @import("../message_pool.zig").MessagePool.Message;
+ const MessageBuffer = @import("../message_buffer.zig").MessageBuffer;
+ 
+ const log = stdx.log.scoped(.client);
++const tla = @import("tla_trace.zig");
+ 
+ pub fn ClientType(
+     comptime StateMachineOperation: type,
+@@ -309,6 +310,7 @@ pub fn ClientType(
+             };
+ 
+             assert(self.request_number == 0);
++            if (tla.enabled) self.tla_begin_send(message);
+             self.request_number += 1;
+ 
+             log.debug(
+@@ -394,6 +396,7 @@ pub fn ClientType(
+             }
+ 
+             message.header.request = self.request_number;
++            if (tla.enabled) self.tla_begin_send(message);
+             self.request_number += 1;
+             self.request_completion_timer.reset();
+ 
+@@ -413,6 +416,18 @@ pub fn ClientType(
+             self.send_request_for_the_first_time(message);
+         }
+ 
++        /// The message gets the session and the view of the client when it is sent for the first
++        /// time, in `send_request_for_the_first_time()`.
++        fn tla_begin_send(self: *Client, message: *const Message.Request) void {
++            tla.begin_client(self, "ClientSend", null, .{
++                .request = message.header.request,
++                .session = self.session,
++                .view = self.view,
++                .operation = tla.operation(message.header.operation),
++                .release = tla.release(message.header.release),
++            });
++        }
++
+         /// Acquires a message from the message bus.
+         /// The caller must ensure that a message is available.
+         ///
+@@ -478,6 +493,15 @@ pub fn ClientType(
+                 },
+             );
+ 
++            if (tla.enabled) tla.begin_client(self, "ClientOnEviction", null, .{
++                .view = eviction.header.view,
++                .reason = @as([]const u8, switch (eviction.header.reason) {
++                    .no_session => "evict_no_session",
++                    .session_too_low => "evict_session",
++                    .client_release_too_high => "evict_release",
++                    else => |reason| @tagName(reason),
++                }),
++            });
+             self.evicted = true;
+             self.on_eviction_callback = null;
+ 
+@@ -489,6 +513,11 @@ pub fn ClientType(
+             assert(pong.header.cluster == self.cluster);
+ 
+             if (pong.header.view > self.view) {
++                if (tla.enabled) tla.begin_client(self, "ClientPing", pong.header.replica, .{
++                    .outcome = "pong",
++                    .release = tla.release(self.release),
++                    .view = pong.header.view,
++                });
+                 log.debug("{}: on_pong: newer view={}..{}", .{
+                     self.id,
+                     self.view,
+@@ -576,6 +605,11 @@ pub fn ClientType(
+             // Consume the inflight request here before invoking callbacks down below in case they
+             // wish to queue a new `request_inflight`.
+             assert(inflight.message == self.request_inflight.?.message);
++            if (tla.enabled) tla.begin_client(self, "ClientOnReply", null, .{
++                .op = reply.header.op,
++                .view = reply.header.view,
++                .request = reply.header.request,
++            });
+             self.request_inflight = null;
+ 
+             if (self.on_reply_callback) |on_reply_callback| {
+diff --git a/src/vsr/client_replies.zig b/src/vsr/client_replies.zig
+index 47a7061d7cd1762eb463345874763fa3eb2bc7f9..26b07a7b0cc229290cea852095374613ace44f8c 100644
+--- a/src/vsr/client_replies.zig
++++ b/src/vsr/client_replies.zig
+@@ -32,6 +32,7 @@ const Message = @import("../message_pool.zig").MessagePool.Message;
+ const MessagePool = @import("../message_pool.zig").MessagePool;
+ const Slot = @import("client_sessions.zig").ReplySlot;
+ const ClientSessions = @import("client_sessions.zig").ClientSessions;
++const tla = @import("tla_trace.zig");
+ 
+ fn slot_offset(slot: Slot) usize {
+     return slot.index * constants.message_size_max;
+@@ -358,6 +359,8 @@ pub fn ClientRepliesType(comptime Storage: type) type {
+             // erroneously clobber the faulty bit.
+             // For simplicity, resolve the reads synchronously, instead of going through next tick
+             // machinery.
++            if (tla.enabled) tla.hold();
++            defer if (tla.enabled) tla.release_held();
+             var reads = client_replies.reads.iterate();
+             while (reads.next()) |read| {
+                 if (read.callback == null) continue; // Already resolved.
+@@ -434,6 +437,9 @@ pub fn ClientRepliesType(comptime Storage: type) type {
+             const message = write.message;
+             assert(client_replies.writing.is_set(write.slot.index));
+             maybe(client_replies.faulty.is_set(write.slot.index));
++            if (tla.enabled) tla.begin_at(client_replies, "ReplyWriteDone", .{
++                .client = tla.client(message.header.client),
++            });
+ 
+             var reads = client_replies.reads.iterate();
+             while (reads.next()) |read| {
+diff --git a/src/vsr/clock.zig b/src/vsr/clock.zig
+index a7ff6d7c9c77d901239ab731849775fc9e4d26b7..3a5f2d50a1650ef4289e1bfcb82cf4ebc9f913c1 100644
+--- a/src/vsr/clock.zig
++++ b/src/vsr/clock.zig
+@@ -97,6 +97,7 @@ const window_min: u64 = constants.clock_synchronization_window_min.ns;
+ const window_max: u64 = constants.clock_synchronization_window_max.ns;
+ 
+ const Marzullo = @import("marzullo.zig").Marzullo;
++const tla = @import("tla_trace.zig");
+ 
+ pub const Clock = @This();
+ 
+@@ -389,6 +390,7 @@ pub fn tick(self: *Clock) void {
+             "{}: no agreement on cluster time (partitioned or too many clock faults)",
+             .{self.replica},
+         );
++        if (tla.enabled and self.epoch.synchronized != null) tla.begin_at(self, "ClockLost", .{});
+         self.epoch.reset(self);
+     }
+ }
+@@ -496,6 +498,7 @@ fn synchronize(self: *Clock) void {
+     // Transitioning from not being synchronized to being synchronized - log out a message for the
+     // operator, as the counterpoint to `no agreement on cluster time`.
+     if (self.epoch.synchronized == null and self.window.synchronized != null) {
++        if (tla.enabled) tla.begin_at(self, "ClockSynced", .{});
+         const new_interval = self.window.synchronized.?;
+         log.info("{}: synchronized: accuracy={f}", .{
+             self.replica,
+diff --git a/src/vsr/journal.zig b/src/vsr/journal.zig
+index cdda3495d2451eba79b99e3525f98f17511925c7..80344ff17f03d7c77fe3d55204745c4b7f8aee3d 100644
+--- a/src/vsr/journal.zig
++++ b/src/vsr/journal.zig
+@@ -12,6 +12,7 @@ const Header = vsr.Header;
+ const IOPSType = stdx.IOPSType;
+ 
+ const log = std.log.scoped(.journal);
++const tla = @import("tla_trace.zig");
+ 
+ /// The WAL consists of two contiguous circular buffers on disk:
+ /// - `vsr.Zone.wal_headers`
+@@ -919,6 +920,13 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+                 // * The in-memory header changed since the read began.
+                 // * The in-memory header is reserved+faulty; the read was via `prepare_checksums`
+                 if (journal.slot_with_op_and_checksum(options.op, options.checksum)) |s| {
++                    if (tla.enabled and !journal.faulty.bit(s)) {
++                        tla.begin(
++                            replica,
++                            "ReadPrepareFails",
++                            tla.prepare(&journal.headers[s.index]),
++                        );
++                    }
+                     journal.faulty.set(s);
+                     journal.dirty.set(s);
+                 }
+@@ -1239,6 +1247,14 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+         /// 5. may or may not have operation=reserved
+         fn recover_slots(journal: *Journal) void {
+             const replica: *Replica = @alignCast(@fieldParentPtr("journal", journal));
++            // At this point the two arrays hold the two rings as they were read from the disk.
++            if (tla.enabled) tla.begin(replica, "Restart", .{
++                .headers = tla.Ring{
++                    .cluster = replica.cluster,
++                    .headers = journal.headers_redundant,
++                },
++                .prepares = tla.Ring{ .cluster = replica.cluster, .headers = journal.headers },
++            });
+             const log_view = replica.superblock.working.vsr_state.log_view;
+             const view_headers = replica.superblock.working.view_headers();
+ 
+@@ -1656,6 +1672,12 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+ 
+         fn recover_fix_callback(write: *Journal.Write) void {
+             const journal = write.journal;
++            if (tla.enabled) {
++                const replica: *Replica = @alignCast(@fieldParentPtr("journal", journal));
++                tla.begin(replica, "RecoverFix", .{
++                    .sector = @divExact(write.range.offset, constants.sector_size),
++                });
++            }
+             assert(journal.status == .recovering);
+ 
+             journal.writes.release(write);
+@@ -1856,6 +1878,10 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+         fn write_prepare_header(write: *Journal.Write) void {
+             const journal = write.journal;
+             const message = write.message;
++            if (tla.enabled) {
++                const replica: *Replica = @alignCast(@fieldParentPtr("journal", journal));
++                tla.begin(replica, "WritePrepareDone", tla.prepare_written(message.header));
++            }
+             assert(journal.status == .recovered);
+             assert(journal.writing(message.header) == .exact);
+ 
+@@ -1910,6 +1936,10 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+         fn write_prepare_on_write_header(write: *Journal.Write) void {
+             const journal = write.journal;
+             const message = write.message;
++            if (tla.enabled) {
++                const replica: *Replica = @alignCast(@fieldParentPtr("journal", journal));
++                tla.begin(replica, "WriteHeaderDone", tla.prepare(message.header));
++            }
+ 
+             if (!journal.has_header(message.header)) {
+                 journal.write_prepare_debug(message.header, "entry changed while writing headers");
+@@ -2481,7 +2511,7 @@ fn recovery_case(
+ /// * has the expected cluster, and
+ /// * has an expected command, and
+ /// * resides in the correct slot.
+-fn header_ok(
++pub fn header_ok(
+     cluster: u128,
+     slot: Slot,
+     header: *const Header.Prepare,
+diff --git a/src/vsr/replica.zig b/src/vsr/replica.zig
+index 93b60b8cbcf88d0b9429439c51993a0be1f4e1f6..57ab51d4e963948781a3e7e46a738f3f9e0d9e10 100644
+--- a/src/vsr/replica.zig
++++ b/src/vsr/replica.zig
+@@ -39,6 +39,7 @@ const ClientSessions = vsr.ClientSessions;
+ const Tracer = vsr.trace.Tracer;
+ 
+ const log = marks.wrap_log(stdx.log.scoped(.replica));
++const tla = @import("tla_trace.zig");
+ 
+ pub const Status = enum {
+     normal,
+@@ -135,6 +136,58 @@ const Request = struct {
+     realtime: i64,
+ };
+ 
++/// The votes in an `OnJoinViewQuorum` event.
++const TlaVotes = struct {
++    messages: *const JVQuorumMessages,
++
++    pub fn tla_write(votes: TlaVotes, out: *tla.Out) void {
++        out.raw("[");
++        for (votes.messages) |message_or_null| {
++            const message = message_or_null orelse continue;
++            out.element(TlaVote{ .message = message });
++        }
++        out.raw("]");
++    }
++};
++
++/// A join_view message.
++pub const TlaVote = struct {
++    message: *const Message.JoinView,
++
++    pub fn tla_write(vote: TlaVote, out: *tla.Out) void {
++        const header = vote.message.header;
++        const headers = message_body_as_view_headers(vote.message.base_const()).slice;
++        out.value(.{
++            .from = header.replica,
++            .op = header.op,
++            .log_view = header.log_view,
++            .checkpoint_op = header.checkpoint_op,
++            .commit_min = header.commit_min,
++            .headers = tla.ViewHeaders{ .slice = headers },
++            .nack = tla.Bits{ .bits = header.nack_bitset, .count = headers.len },
++            .present = tla.Bits{ .bits = header.present_bitset, .count = headers.len },
++        });
++    }
++};
++
++/// A view message.
++pub const TlaView = struct {
++    message: *const Message.View,
++
++    pub fn tla_write(view: TlaView, out: *tla.Out) void {
++        const checkpoint = view_message_checkpoint(view.message);
++        out.value(.{
++            .from = view.message.header.replica,
++            .view = view.message.header.view,
++            .op = view.message.header.op,
++            .commit_max = view.message.header.commit_max,
++            .checkpoint = tla.prepare(&checkpoint.header),
++            .release = tla.release(checkpoint.release),
++            .headers = tla.ViewHeaders{ .slice = view_message_headers(view.message) },
++        });
++    }
++};
++
+ const JVQuorumMessages = [constants.replicas_max]?*Message.JoinView;
+ const jv_quorum_messages_null: JVQuorumMessages = @splat(null);
+ 
+@@ -1032,6 +1085,7 @@ pub fn ReplicaType(
+                 self.superblock.working.vsr_state.sync_op_max,
+             });
+ 
++            if (tla.enabled) tla.begin(self, "OpenGrid", .{});
+             self.state_machine_opened = true;
+             if (self.event_callback) |hook| hook(self, .state_machine_opened);
+ 
+@@ -1870,6 +1924,25 @@ pub fn ReplicaType(
+                     (upgrade_targets.*.?.checkpoint <= message.header.checkpoint_op and
+                         upgrade_targets.*.?.view <= message.header.view))
+                 {
++                    if (tla.enabled and tla.upgrades()) {
++                        const tla_release = ping_message_release_list(message).last();
++                        const tla_changed = if (upgrade_targets.*) |*entry|
++                            entry.checkpoint != message.header.checkpoint_op or
++                                entry.view != message.header.view or
++                                (if (entry.releases.count == 0)
++                                    self.release.value
++                                else
++                                    entry.releases.last().value) !=
++                                    @max(tla_release.value, self.release.value)
++                        else
++                            true;
++                        if (tla_changed) tla.begin(self, "OnPing", .{
++                            .from = message.header.replica,
++                            .view = message.header.view,
++                            .checkpoint_op = message.header.checkpoint_op,
++                            .release = tla.release(tla_release),
++                        });
++                    }
+                     upgrade_targets.* = .{
+                         .checkpoint = message.header.checkpoint_op,
+                         .view = message.header.view,
+@@ -1975,6 +2048,15 @@ pub fn ReplicaType(
+                 @intCast(message.header.timestamp)
+             else
+                 self.clock.realtime_synchronized() orelse {
++                    if (tla.enabled) tla.begin(self, "OnRequest", .{
++                        .client = tla.client(message.header.client),
++                        .request = message.header.request,
++                        .session = message.header.session,
++                        .view = message.header.view,
++                        .operation = tla.operation(message.header.operation),
++                        .release = tla.release(message.header.release),
++                        .outcome = "no_clock",
++                    });
+                     if (!self.primary_abdicate_timeout.ticking) {
+                         assert(!self.solo());
+                         self.primary_abdicate_timeout.start();
+@@ -2019,6 +2101,9 @@ pub fn ReplicaType(
+             assert(message.header.replica < self.replica_count);
+             assert(message.header.operation != .reserved);
+ 
++            const tla_scope = if (tla.enabled) tla.enter(self);
++            defer if (tla.enabled) tla_scope.exit();
++
+             // Sanity check --- if the prepare is definitely from the current log-wrap, it should be
+             // appended.
+             defer {
+@@ -2101,6 +2186,16 @@ pub fn ReplicaType(
+             assert(message.header.op > self.commit_min);
+ 
+             if (self.backup()) {
++                if (tla.enabled) {
++                    tla.begin(self, "OnPrepare", .{
++                        .op = message.header.op,
++                        .view = message.header.view,
++                        .parent_view = tla.parent_view(message.header),
++                        .commit = message.header.commit,
++                        .timestamp = tla.time(message.header.timestamp),
++                    });
++                    tla.raise(self);
++                }
+                 self.advance_commit_max(message.header.commit, @src());
+                 assert(self.commit_max >= message.header.commit);
+             }
+@@ -2290,6 +2385,11 @@ pub fn ReplicaType(
+             const threshold = self.quorum_replication;
+ 
+             if (!prepare.ok_from_all_replicas.is_set(message.header.replica)) {
++                if (tla.enabled) tla.begin(self, "OnPrepareOk", .{
++                    .from = message.header.replica,
++                    .op = prepare.message.header.op,
++                    .view = prepare.message.header.view,
++                });
+                 self.primary_abdicating = false;
+                 if (!prepare.ok_quorum_received) {
+                     self.primary_abdicate_timeout.reset();
+@@ -2386,6 +2486,9 @@ pub fn ReplicaType(
+                 message.header.request,
+             });
+ 
++            if (tla.enabled) tla.begin(self, "RepairReply", .{
++                .client = tla.client(message.header.client),
++            });
+             self.client_replies.write_reply(slot, message, .repair);
+         }
+ 
+@@ -2448,6 +2551,13 @@ pub fn ReplicaType(
+                 }
+             }
+ 
++            if (tla.enabled and message.header.commit > self.commit_max) {
++                tla.begin(self, "OnCommit", .{
++                    .from = message.header.replica,
++                    .view = message.header.view,
++                    .commit = message.header.commit,
++                });
++            }
+             self.advance_commit_max(message.header.commit, @src());
+             self.commit_journal();
+         }
+@@ -2456,6 +2566,9 @@ pub fn ReplicaType(
+             assert(message.header.command == .prepare);
+             assert(self.syncing != .updating_checkpoint);
+ 
++            const tla_scope = if (tla.enabled) tla.enter(self);
++            defer if (tla.enabled) tla_scope.exit();
++
+             if (self.status != .normal and self.status != .view_change) {
+                 log.debug("{f}: on_repair: ignoring ({})", .{
+                     self.log_prefix(),
+@@ -2506,10 +2619,12 @@ pub fn ReplicaType(
+             assert(self.repairs_allowed());
+             assert(message.header.view <= self.view);
+             assert(message.header.op <= self.op); // Repairs may never advance `self.op`.
++            var tla_caller: tla.RepairHeaderCaller = .on_repair;
+ 
+             if (self.journal.has_prepare(message.header)) {
+                 log.debug("{f}: on_repair: ignoring (duplicate)", .{self.log_prefix()});
+ 
++                if (tla.enabled) tla.begin(self, "ResendPrepareOk", tla.prepare(message.header));
+                 self.send_prepare_ok(message.header);
+                 return self.flush_loopback_queue();
+             }
+@@ -2518,10 +2633,15 @@ pub fn ReplicaType(
+                 message.header.op > self.commit_min and
+                 message.header.op <= self.commit_min + self.pipeline.cache.capacity)
+             {
++                if (tla.enabled) {
++                    tla.begin(self, "OnRepair", tla.prepare(message.header));
++                    tla.raise(self);
++                    tla_caller = .other;
++                }
+                 self.cache_prepare(message);
+             }
+ 
+-            if (self.repair_header(message.header) and self.write_prepare(message)) {
++            if (self.repair_header(message.header, tla_caller) and self.write_prepare(message)) {
+                 assert(self.journal.has_dirty(message.header));
+ 
+                 self.journal_repair_message_budget.increment(
+@@ -2587,6 +2707,7 @@ pub fn ReplicaType(
+                 self.exit_view_from_all_replicas.bits,
+             });
+ 
++            if (tla.enabled) tla.begin(self, "OnExitViewQuorum", .{});
+             self.transition_to_view_change_status(self.view + 1);
+             assert(self.exit_view_from_all_replicas.empty());
+         }
+@@ -2607,6 +2728,8 @@ pub fn ReplicaType(
+         /// that new view in view-change status and begins to broadcast its own JV.
+         fn on_join_view(self: *Replica, message: *Message.JoinView) void {
+             assert(message.header.command == .join_view);
++            const tla_scope = if (tla.enabled) tla.enter(self);
++            defer if (tla.enabled) tla_scope.exit();
+             if (self.ignore_view_change_message(message.base_const())) return;
+ 
+             assert(!self.solo());
+@@ -2667,6 +2790,13 @@ pub fn ReplicaType(
+             });
+             self.primary_log_join_view_quorum("on_join_view");
+ 
++            if (tla.enabled) {
++                tla.begin(self, "OnJoinViewQuorum", .{
++                    .votes = TlaVotes{ .messages = &self.join_view_from_all_replicas },
++                });
++                tla.raise(self);
++            }
++
+             const op_checkpoint_max =
+                 JVQuorum.op_checkpoint_max(self.join_view_from_all_replicas);
+ 
+@@ -2758,6 +2888,8 @@ pub fn ReplicaType(
+         // their client table.
+         fn on_view(self: *Replica, message: *Message.View) void {
+             assert(message.header.command == .view);
++            const tla_scope = if (tla.enabled) tla.enter(self);
++            defer if (tla.enabled) tla_scope.exit();
+             if (self.ignore_view_change_message(message.base_const())) return;
+ 
+             if (self.status == .recovering_head) {
+@@ -2808,6 +2940,23 @@ pub fn ReplicaType(
+                 return;
+             }
+ 
++            if (tla.enabled) {
++                tla.begin(self, "OnView", .{
++                    .from = message.header.replica,
++                    .view = message.header.view,
++                    .op = message.header.op,
++                    .commit_max = message.header.commit_max,
++                    .checkpoint = tla.prepare(&view_message_checkpoint(message).header),
++                    .release = tla.release(view_message_checkpoint(message).release),
++                    .headers = tla.ViewHeaders{ .slice = view_message_headers(message) },
++                    .nonce_matches = message.header.nonce == self.random_nonce,
++                    .repair_advanced = self.sync_wal_repair_progress.advanced or
++                        self.sync_wal_repair_progress.commit_min < self.commit_min,
++                    .grid_waits = !self.grid.read_global_queue.empty(),
++                });
++                tla.raise(self);
++            }
++
+             if (self.status == .recovering_head) {
+                 assert(message.header.view >= self.view);
+                 self.view = message.header.view;
+@@ -2911,6 +3060,10 @@ pub fn ReplicaType(
+         }
+ 
+         fn on_view_set_journal(self: *Replica, message: *const Message.View) void {
++            const tla_scope = if (tla.enabled) tla.enter(self);
++            defer if (tla.enabled) tla_scope.exit();
++            if (tla.enabled) tla.raise(self);
++
+             assert(!self.ignore_view_change_message(message.base_const()));
+             assert(self.status == .view_change or
+                 self.status == .normal or
+@@ -3032,6 +3185,7 @@ pub fn ReplicaType(
+             assert(message.header.replica != self.replica);
+             assert(self.primary());
+ 
++            if (tla.enabled) tla.begin(self, "OnGetView", .{ .from = message.header.replica });
+             const view_message = self.create_view_message(message.header.nonce);
+             defer self.message_bus.unref(view_message);
+ 
+@@ -3278,6 +3432,11 @@ pub fn ReplicaType(
+                 });
+ 
+                 if (self.client_sessions.get_slot_for_header(reply_header)) |slot| {
++                    if (tla.enabled and !self.client_replies.faulty.is_set(slot.index)) {
++                        tla.begin(self, "ReadReplyFails", .{
++                            .client = tla.client(reply_header.client),
++                        });
++                    }
+                     self.client_replies.faulty.set(slot.index);
+                 }
+                 return;
+@@ -3308,16 +3467,23 @@ pub fn ReplicaType(
+             // We expect at least one header in the body, or otherwise no response to our request.
+             assert(message.header.size > @sizeOf(Header));
+ 
++            const tla_scope = if (tla.enabled) tla.enter(self);
++            defer if (tla.enabled) tla_scope.exit();
++            var tla_opened = false;
++
+             var op_min: ?u64 = null;
+             var op_max: ?u64 = null;
+             for (message_body_as_prepare_headers(message.base_const())) |*h| {
+                 if (op_min == null or h.op < op_min.?) op_min = h.op;
+                 if (op_max == null or h.op > op_max.?) op_max = h.op;
+ 
+-                _ = self.repair_header(h);
++                const tla_missing = tla.enabled and !self.journal.has_header(h);
++                const repaired = self.repair_header(h, .on_headers);
++                if (tla.enabled and repaired and tla_missing) tla_opened = true;
+             }
+             assert(op_max.? >= op_min.?);
+ 
++            if (tla.enabled and !tla_opened) tla.begin(self, "OnJournalRepairTimeout", .{});
+             self.repair();
+         }
+ 
+@@ -3574,6 +3740,12 @@ pub fn ReplicaType(
+             const self = write.replica;
+             const write_index = self.grid_repair_writes.index(write);
+             assert(self.grid.block_references(self.grid_repair_write_blocks[write_index]) == 1);
++            // The blocks of tables are counted in `sync_reclaim_tables()`.
++            if (tla.enabled and
++                tla.block_of_checkpoint(self.superblock.storage, grid_write.address))
++            {
++                tla.begin(self, "BlocksWritten", .{});
++            }
+ 
+             defer {
+                 self.grid_repair_writes.release(write);
+@@ -3589,6 +3761,9 @@ pub fn ReplicaType(
+         }
+ 
+         fn on_ping_timeout(self: *Replica) void {
++            if (tla.enabled and tla.upgrades()) tla.begin(self, "Advertise", .{
++                .release = tla.release(self.multiversion.releases_bundled().last()),
++            });
+             self.ping_timeout.reset();
+ 
+             const message = self.message_bus.pool.get_message(.ping);
+@@ -3702,6 +3877,7 @@ pub fn ReplicaType(
+         fn on_primary_abdicate_timeout(self: *Replica) void {
+             assert(self.status == .normal);
+             assert(self.primary());
++            if (tla.enabled) tla.begin(self, "OnAbdicateTimeout", .{});
+             self.primary_abdicate_timeout.reset();
+             if (self.solo()) return;
+ 
+@@ -3767,6 +3943,7 @@ pub fn ReplicaType(
+                 assert(self.view == self.log_view);
+             } else {
+                 assert(self.view > self.log_view);
++                if (tla.enabled) tla.begin(self, "ResendJoinView", .{});
+                 self.send_join_view();
+             }
+         }
+@@ -3797,6 +3974,12 @@ pub fn ReplicaType(
+ 
+             self.journal_repair_timeout.reset_with_jitter(&self.prng);
+             self.journal_repair_message_budget.reap_expired_requests(self.clock.monotonic());
++            const tla_scope = if (tla.enabled) tla.enter(self);
++            defer if (tla.enabled) tla_scope.exit();
++            if (tla.enabled) {
++                tla.begin(self, "OnJournalRepairTimeout", .{});
++                tla.raise(self);
++            }
+             self.repair();
+         }
+ 
+@@ -3979,6 +4162,15 @@ pub fn ReplicaType(
+             );
+ 
+             if (self.state_machine.pulse_needed(timestamp)) {
++                if (tla.enabled) {
++                    if (self.view_durable_updating()) {
++                        tla.begin(self, "PulseDropped", .{
++                            .clock = tla.time(@intCast(realtime)),
++                        });
++                    } else {
++                        tla.flush(); // The change belongs to `OnPulseTimeout`.
++                    }
++                }
+                 self.state_machine.prepare_timestamp = timestamp;
+                 if (self.view_durable_updating()) {
+                     log.debug("{f}: on_pulse_timeout: ignoring (still persisting view)", .{
+@@ -4549,12 +4741,16 @@ pub fn ReplicaType(
+             assert(self.commit_prepare == null);
+             assert(self.commit_dispatch_entered);
+             assert(self.commit_started == null);
++            if (tla.enabled) tla.begin(self, "CommitIdle", .{});
+             self.commit_stage = .idle;
+             self.commit_dispatch_entered = false;
+ 
+             if (self.commit_min == self.op) {
+                 // This is an optimization to expedite the view change before the `repair_timeout`:
+-                if (self.status == .view_change and self.repairs_allowed()) self.repair();
++                if (self.status == .view_change and self.repairs_allowed()) {
++                    if (tla.enabled) tla.begin(self, "OnJournalRepairTimeout", .{});
++                    self.repair();
++                }
+ 
+                 if (self.status == .recovering) {
+                     assert(self.solo());
+@@ -4627,6 +4823,7 @@ pub fn ReplicaType(
+             assert(count >= self.quorum_replication);
+             assert(count <= self.replica_count);
+ 
++            if (tla.enabled) tla.begin(self, "CommitStart", tla.prepare(prepare.message.header));
+             self.commit_prepare = prepare.message.ref();
+         }
+ 
+@@ -4667,6 +4864,7 @@ pub fn ReplicaType(
+                         op,
+                         header.checksum,
+                     });
++                    if (tla.enabled) tla.begin(self, "CommitStart", tla.prepare(prepare.header));
+                     self.commit_prepare = prepare.ref();
+                     return .ready;
+                 } else {
+@@ -4728,6 +4926,9 @@ pub fn ReplicaType(
+             assert(prepare.?.header.op == op);
+             assert(self.journal.has_header(prepare.?.header));
+ 
++            if (tla.enabled and self.syncing == .idle) {
++                tla.begin(self, "CommitStart", tla.prepare(prepare.?.header));
++            }
+             self.commit_prepare = prepare.?.ref();
+             return self.commit_dispatch_resume();
+         }
+@@ -4918,6 +5119,9 @@ pub fn ReplicaType(
+         }
+ 
+         fn commit_execute(self: *Replica) void {
++            if (tla.enabled) {
++                tla.begin(self, "CommitExecute", tla.prepare(self.commit_prepare.?.header));
++            }
+             self.execute_op(self.commit_prepare.?);
+             assert(self.commit_min == self.commit_prepare.?.header.op);
+             assert(self.commit_min <= self.commit_max);
+@@ -4983,6 +5187,7 @@ pub fn ReplicaType(
+ 
+         fn commit_compact_callback(state_machine: *StateMachine) void {
+             const self: *Replica = @alignCast(@fieldParentPtr("state_machine", state_machine));
++            if (tla.enabled) tla.begin(self, "CommitCompact", .{});
+             assert(self.commit_stage == .compact);
+             assert(self.op_checkpoint() == self.superblock.staging.vsr_state.checkpoint.header.op);
+             assert(self.op_checkpoint() == self.superblock.working.vsr_state.checkpoint.header.op);
+@@ -4996,6 +5201,7 @@ pub fn ReplicaType(
+             if (self.grid.free_set.checkpoint_durable) return .ready;
+             if (!vsr.Checkpoint.durable(self.op_checkpoint(), self.commit_min)) return .ready;
+ 
++            if (tla.enabled) tla.begin(self, "CommitCheckpointDurable", .{});
+             // Send View so lagging replicas can proactively sync to this durable checkpoint.
+             if (self.status == .normal and self.primary()) self.primary_send_view();
+ 
+@@ -5169,6 +5375,7 @@ pub fn ReplicaType(
+                 return .ready;
+             }
+ 
++            if (tla.enabled) tla.begin(self, "CommitCheckpointData", .{});
+             assert(self.grid.free_set.opened);
+             assert(self.state_machine_opened);
+             assert(self.commit_stage == .checkpoint_superblock);
+@@ -6076,6 +6283,11 @@ pub fn ReplicaType(
+                         self.log_prefix(),
+                         message.header.client,
+                     });
++                    if (tla.enabled) tla.begin_client_ping_evict(self, message.header.client, .{
++                        .outcome = "evict",
++                        .release = tla.release(message.header.release),
++                        .reason = "evict_no_session",
++                    });
+                     self.send_eviction_message_to_client(message.header.client, .no_session);
+                     return true;
+                 }
+@@ -6108,6 +6320,11 @@ pub fn ReplicaType(
+                     self.release,
+                 });
+                 if (self.status == .normal and self.primary()) {
++                    if (tla.enabled) tla.begin_client_ping_evict(self, message.header.client, .{
++                        .outcome = "evict",
++                        .release = tla.release(message.header.release),
++                        .reason = "evict_release",
++                    });
+                     self.send_eviction_message_to_client(
+                         message.header.client,
+                         .client_release_too_high,
+@@ -6350,6 +6567,7 @@ pub fn ReplicaType(
+                     message.header.release,
+                     self.release,
+                 });
++                if (tla.enabled) self.tla_begin_evict(message, "evict_release");
+                 self.send_eviction_message_to_client(
+                     message.header.client,
+                     .client_release_too_high,
+@@ -6581,6 +6799,7 @@ pub fn ReplicaType(
+                     // 8. `A` sends a second request (`A₂`), but `A` has the session number from the
+                     //    first time `A₁` was committed.
+                     log.mark.err("{f}: on_request: ignoring older session", .{self.log_prefix()});
++                    if (tla.enabled) self.tla_begin_evict(message, "evict_session");
+                     self.send_eviction_message_to_client(message.header.client, .session_too_low);
+                     return true;
+                 } else if (entry.session < message.header.session) {
+@@ -6676,12 +6895,30 @@ pub fn ReplicaType(
+                         self.log_prefix(),
+                         message.header.client,
+                     });
++                    if (tla.enabled) self.tla_begin_evict(message, "evict_no_session");
+                     self.send_eviction_message_to_client(message.header.client, .no_session);
+                     return true;
+                 }
+             }
+         }
+ 
++        fn tla_begin_evict(
++            self: *Replica,
++            message: *const Message.Request,
++            reason: []const u8,
++        ) void {
++            tla.begin(self, "OnRequest", .{
++                .client = tla.client(message.header.client),
++                .request = message.header.request,
++                .session = message.header.session,
++                .view = message.header.view,
++                .operation = tla.operation(message.header.operation),
++                .release = tla.release(message.header.release),
++                .outcome = "evict",
++                .reason = reason,
++            });
++        }
++
+         fn on_request_repeat_reply(
+             self: *Replica,
+             message: *const Message.Request,
+@@ -6698,6 +6935,11 @@ pub fn ReplicaType(
+             assert(message.header.request == entry.header.request);
+ 
+             if (entry.header.size == @sizeOf(Header)) {
++                if (tla.enabled) tla.begin(self, "OnRequest", .{
++                    .client = tla.client(message.header.client),
++                    .request = message.header.request,
++                    .outcome = "repeat",
++                });
+                 const reply = self.create_message_from_header(@bitCast(entry.header))
+                     .into(.reply).?;
+                 defer self.message_bus.unref(reply);
+@@ -6742,6 +6984,11 @@ pub fn ReplicaType(
+ 
+             const reply = reply_ orelse {
+                 if (self.client_sessions.get_slot_for_header(reply_header)) |slot| {
++                    if (tla.enabled and !self.client_replies.faulty.is_set(slot.index)) {
++                        tla.begin(self, "ReadReplyFails", .{
++                            .client = tla.client(reply_header.client),
++                        });
++                    }
+                     self.client_replies.faulty.set(slot.index);
+                 } else {
+                     // The read may have been a repair for an older op,
+@@ -6758,6 +7005,11 @@ pub fn ReplicaType(
+                 reply.header.request,
+             });
+ 
++            if (tla.enabled) tla.begin(self, "OnRequest", .{
++                .client = tla.client(reply.header.client),
++                .request = reply.header.request,
++                .outcome = "repeat",
++            });
+             self.send_reply_message_to_client(reply);
+         }
+ 
+@@ -7381,6 +7633,26 @@ pub fn ReplicaType(
+                 }
+             }
+ 
++            // The reading of the clock that goes into the timestamp. `on_pulse_timeout()` has
++            // raised `prepare_timestamp` to its reading already.
++            const tla_clock: u64 = if (request.message.header.operation == .pulse)
++                self.state_machine.prepare_timestamp
++            else
++                @intCast(request.realtime);
++            if (tla.enabled) switch (request.message.header.operation) {
++                .pulse => tla.begin(self, "OnPulseTimeout", .{}),
++                .upgrade => tla.begin(self, "PrepareUpgrade", .{}),
++                else => tla.begin(self, "OnRequest", .{
++                    .client = tla.client(request.message.header.client),
++                    .request = request.message.header.request,
++                    .session = request.message.header.session,
++                    .view = request.message.header.view,
++                    .operation = tla.operation(request.message.header.operation),
++                    .release = tla.release(request.message.header.release),
++                    .outcome = "prepare",
++                }),
++            };
++
+             // Guard against the wall clock going backwards by taking the max with timestamps
+             // issued:
+             self.state_machine.prepare_timestamp = @max(
+@@ -7393,6 +7665,7 @@ pub fn ReplicaType(
+                 @as(u64, @intCast(request.realtime)),
+             );
+             assert(self.state_machine.prepare_timestamp > self.state_machine.commit_timestamp);
++            const tla_timestamp_first = self.state_machine.prepare_timestamp;
+ 
+             switch (request.message.header.operation) {
+                 .reserved, .root => unreachable,
+@@ -7466,6 +7739,25 @@ pub fn ReplicaType(
+                 },
+             }
+             message.header.set_checksum();
++            if (tla.enabled and tla.active()) {
++                tla.prepare_known(message.header);
++                const tla_prepare = .{
++                    .prepare = .{
++                        .op = message.header.op,
++                        .view = message.header.view,
++                        .parent_view = tla.parent_view(message.header),
++                        .commit = message.header.commit,
++                        .timestamp = tla.time(message.header.timestamp),
++                        .clock = tla.time(tla_clock),
++                        .batch = message.header.timestamp - tla_timestamp_first,
++                    },
++                };
++                switch (message.header.operation) {
++                    .pulse => tla.amend("OnPulseTimeout", tla_prepare),
++                    .upgrade => tla.amend("PrepareUpgrade", tla_prepare),
++                    else => tla.amend("OnRequest", tla_prepare),
++                }
++            }
+ 
+             const size_ceil = vsr.sector_ceil(message.header.size);
+             assert(stdx.zeroed(message.buffer[message.header.size..size_ceil]));
+@@ -7602,6 +7894,10 @@ pub fn ReplicaType(
+         /// 5. Commit up to op_repair_max. If committing triggers a checkpoint, op_repair_max
+         ///    increases, so go to step 1 and repeat.
+         fn repair(self: *Replica) void {
++            const tla_scope = if (tla.enabled) tla.enter(self);
++            defer if (tla.enabled) tla_scope.exit();
++            if (tla.enabled) tla.raise(self);
++
+             if (!self.journal_repair_timeout.ticking) {
+                 log.debug("{f}: repair: ignoring (optimistic, not ticking)", .{self.log_prefix()});
+                 return;
+@@ -7856,7 +8152,11 @@ pub fn ReplicaType(
+         /// * Do not replace an op belonging to the current WAL wrap with an op belonging to a
+         ///   previous wrap.
+         ///
+-        fn repair_header(self: *Replica, header: *const Header.Prepare) bool {
++        fn repair_header(
++            self: *Replica,
++            header: *const Header.Prepare,
++            tla_caller: tla.RepairHeaderCaller,
++        ) bool {
+             assert(self.status == .normal or self.status == .view_change);
+             assert(header.valid_checksum());
+             assert(header.invalid() == null);
+@@ -7986,6 +8286,17 @@ pub fn ReplicaType(
+             }
+             assert(header.op + constants.journal_slot_count > self.op);
+ 
++            if (tla.enabled) switch (tla_caller) {
++                .on_headers => if (!self.journal.has_header(header)) {
++                    tla.begin(self, "OnHeaders", tla.prepare(header));
++                    tla.raise(self);
++                },
++                .on_repair => {
++                    tla.begin(self, "OnRepair", tla.prepare(header));
++                    tla.raise(self);
++                },
++                .other => {},
++            };
+             self.journal.set_header_as_dirty(header);
+             return true;
+         }
+@@ -8263,6 +8574,7 @@ pub fn ReplicaType(
+                 prepare.?.header.checksum,
+             });
+ 
++            if (tla.enabled) tla.begin(self, "PipelineRead", tla.prepare(prepare.?.header));
+             const prepare_evicted = self.pipeline.cache.insert(prepare.?.ref());
+             if (prepare_evicted) |message_evicted| self.message_bus.unref(message_evicted);
+ 
+@@ -8271,6 +8583,7 @@ pub fn ReplicaType(
+                 self.pipeline_repairing = true;
+                 self.primary_repair_pipeline_read();
+             } else {
++                if (tla.enabled) tla.begin(self, "OnJournalRepairTimeout", .{});
+                 self.repair();
+             }
+         }
+@@ -8433,6 +8746,10 @@ pub fn ReplicaType(
+                         op,
+                         checksum,
+                     });
++                    // Nothing happens if an older write to the same slot is still running.
++                    if (tla.enabled and self.journal.writing(header) == .none) {
++                        tla.begin(self, "RepairFromPipeline", tla.prepare(prepare.header));
++                    }
+                     _ = self.write_prepare(prepare);
+                     return true;
+                 }
+@@ -8825,6 +9142,7 @@ pub fn ReplicaType(
+ 
+             if (self.standby()) return;
+ 
++            if (tla.enabled) tla.begin(self, "SendExitView", .{ .view = self.view });
+             const header = Header.ExitView{
+                 .command = .exit_view,
+                 .cluster = self.cluster,
+@@ -9134,6 +9452,7 @@ pub fn ReplicaType(
+                 .command = message.header.command,
+             } }, 1);
+ 
++            if (tla.enabled) self.tla_sent(message);
+             self.message_bus.send_message_to_client(client, message);
+ 
+             if (self.event_callback) |hook| hook(self, .{ .message_sent = message });
+@@ -9194,6 +9513,76 @@ pub fn ReplicaType(
+             self.send_message_to_replica_base(replica, message.base());
+         }
+ 
++        /// Records a message that is handed to the network, if the model has its type.
++        fn tla_sent(self: *const Replica, message: *Message) void {
++            if (!tla.active()) return;
++            switch (message.header.into_any()) {
++                .prepare => |header| tla.sent(.{
++                    .command = "prepare",
++                    .op = header.op,
++                    .view = header.view,
++                }),
++                .prepare_ok => |header| tla.sent(.{
++                    .command = "prepare_ok",
++                    .from = header.replica,
++                    .view = header.view,
++                    .prepare = tla.prepare_by_checksum(header.prepare_checksum),
++                }),
++                .commit => |header| tla.sent(.{
++                    .command = "commit",
++                    .from = header.replica,
++                    .view = header.view,
++                    .commit = header.commit,
++                }),
++                .exit_view => |header| tla.sent(.{
++                    .command = @as([]const u8, if (header.view > self.view_durable())
++                        "own_exit_view"
++                    else
++                        "exit_view"),
++                    .from = header.replica,
++                    .view = header.view,
++                }),
++                .join_view => |header| tla.sent(.{
++                    .command = "join_view",
++                    .view = header.view,
++                    .vote = TlaVote{ .message = message.into(.join_view).? },
++                }),
++                .view => tla.sent(.{
++                    .command = "view",
++                    .message = TlaView{ .message = message.into(.view).? },
++                }),
++                .ping => |header| if (tla.upgrades()) tla.sent(.{
++                    .command = "ping",
++                    .from = header.replica,
++                    .view = header.view,
++                    .checkpoint_op = header.checkpoint_op,
++                    .release = tla.release(
++                        ping_message_release_list(message.into(.ping).?).last(),
++                    ),
++                }),
++                .reply => |header| tla.sent(.{
++                    .command = "reply",
++                    .client = tla.client(header.client),
++                    .request = header.request,
++                    .op = header.op,
++                    .view = header.view,
++                }),
++                .eviction => |header| tla.sent(.{
++                    .command = "eviction",
++                    .client = tla.client(header.client),
++                    .view = header.view,
++                    .reason = @as([]const u8, switch (header.reason) {
++                        .no_session => "evict_no_session",
++                        .session_too_low => "evict_session",
++                        .client_release_too_high => "evict_release",
++                        else => @tagName(header.reason),
++                    }),
++                }),
++                // Requests of repairs, their answers, and pings that carry nothing of the model.
++                else => maybe(self.standby()),
++            }
++        }
++
+         fn send_message_to_replica_base(self: *Replica, replica: u8, message: *Message) void {
+             // Switch on the header type so that we don't log opaque bytes for the per-command data.
+             switch (message.header.into_any()) {
+@@ -9422,6 +9811,15 @@ pub fn ReplicaType(
+ 
+             if (replica == self.replica) {
+                 assert(self.loopback_queue == null);
++                // The model has one set for all messages, with the prepare_ok of the primary to
++                // itself, and the exit_view that only counts here because the view is not durable.
++                // (The own join_view is a part of the state of the replica.)
++                if (tla.enabled and (message.header.command == .prepare_ok or
++                    (message.header.command == .exit_view and
++                        message.header.view > self.view_durable())))
++                {
++                    self.tla_sent(message);
++                }
+                 self.loopback_queue = message.ref();
+             } else {
+                 self.trace.count(.{ .replica_messages_out = .{
+@@ -9430,6 +9828,7 @@ pub fn ReplicaType(
+ 
+                 if (self.event_callback) |hook| hook(self, .{ .message_sent = message });
+ 
++                if (tla.enabled) self.tla_sent(message);
+                 self.message_bus.send_message_to_replica(replica, message);
+             }
+         }
+@@ -9850,7 +10249,7 @@ pub fn ReplicaType(
+                         );
+                         self.replace_header(header);
+                     } else {
+-                        _ = self.repair_header(header);
++                        _ = self.repair_header(header, .other);
+                     }
+                 }
+             }
+@@ -9912,6 +10311,7 @@ pub fn ReplicaType(
+             assert(self.commit_min == self.commit_max);
+             assert(self.commit_max <= self.op);
+ 
++            if (tla.enabled) tla.begin(self, "PrimaryStartView", .{});
+             {
+                 const pipeline_queue = self.primary_repair_pipeline_done();
+                 assert(pipeline_queue.request_queue.empty());
+@@ -10492,6 +10892,13 @@ pub fn ReplicaType(
+             assert(self.grid.read_iops.executing() == 0);
+             assert(self.grid.write_iops.executing() == 0);
+ 
++            const tla_scope = if (tla.enabled) tla.enter(self);
++            defer if (tla.enabled) tla_scope.exit();
++            if (tla.enabled) {
++                tla.begin(self, "SyncCancelDone", .{});
++                tla.raise(self);
++            }
++
+             if (self.commit_stage == .idle) {
+                 assert(self.commit_prepare == null);
+             } else {
+@@ -10871,6 +11278,7 @@ pub fn ReplicaType(
+             }
+ 
+             if (self.grid_repair_tables.executing() == 0) {
++                if (tla.enabled) tla.begin(self, "SyncTablesDone", .{});
+                 assert(self.sync_tables.?.next(&self.state_machine.forest) == null);
+ 
+                 log.info("{f}: sync_enqueue_tables: all tables synced (commit={}..{}/{})", .{
+@@ -10905,6 +11313,9 @@ pub fn ReplicaType(
+             assert((self.sync_tables == null) == (self.sync_tables_op_range == null));
+ 
+             while (self.grid.blocks_missing.reclaim_table()) |table| {
++                if (tla.enabled and table.table_blocks_written == table.table_blocks_total) {
++                    tla.begin(self, "RepairTable", .{});
++                }
+                 log.info(
+                     "{f}: sync_reclaim_tables: table synced or canceled: " ++
+                         "address={} checksum={x:0>32} wrote={}/{?}",
+@@ -11226,6 +11637,7 @@ pub fn ReplicaType(
+                             self.log_prefix(),
+                         });
+                     }
++                    if (tla.enabled) tla.begin(self, "JumpView", .{ .view = header.view });
+                     self.transition_to_view_change_status(header.view);
+                 },
+                 else => unreachable,
+@@ -11443,6 +11855,7 @@ pub fn ReplicaType(
+                 }
+             };
+ 
++            if (tla.enabled) tla.begin(self, "SendCommit", .{ .commit = self.commit_max });
+             self.send_header_to_other_replicas_and_standbys(@bitCast(Header.Commit{
+                 .command = .commit,
+                 .cluster = self.cluster,
+diff --git a/src/vsr/replica_test.zig b/src/vsr/replica_test.zig
+index ac5ce94632970eed07dc27b90f407f2b7f3bb5d4..364d44918a58426573d3014c31e95473c150b64c 100644
+--- a/src/vsr/replica_test.zig
++++ b/src/vsr/replica_test.zig
+@@ -9,13 +9,14 @@ const allocator = std.testing.allocator;
+ const stdx = @import("stdx");
+ const constants = @import("../constants.zig");
+ const vsr = @import("../vsr.zig");
++const tla = @import("tla_trace.zig");
+ const fuzz = stdx.fuzz;
+ const Process = @import("../testing/cluster/message_bus.zig").Process;
+ const Message = @import("../message_pool.zig").MessagePool.Message;
+ const MessageBuffer = @import("../message_buffer.zig").MessageBuffer;
+ const marks = @import("../testing/marks.zig");
+ const StateMachineType = @import("../testing/state_machine.zig").StateMachineType;
+-const Cluster = @import("../testing/cluster.zig").ClusterType(StateMachineType);
++pub const Cluster = @import("../testing/cluster.zig").ClusterType(StateMachineType);
+ const Release = @import("../testing/cluster.zig").Release;
+ const LinkFilter = @import("../testing/cluster/network.zig").LinkFilter;
+ const Network = @import("../testing/cluster/network.zig").Network;
+@@ -39,7 +40,7 @@ const MiB = stdx.MiB;
+ 
+ const log_level: std.log.Level = .err;
+ 
+-const releases = [_]Release{
++pub const releases = [_]Release{
+     .{
+         .release = vsr.Release.from(.{ .major = 0, .minor = 0, .patch = 10 }),
+         .release_client_min = vsr.Release.from(.{ .major = 0, .minor = 0, .patch = 10 }),
+@@ -2179,7 +2180,7 @@ test "Cluster: backups prepare past prepare_max if the next checkpoint is durabl
+     try expectEqual(t.replica(.R_).op_checkpoint(), checkpoint_2);
+ }
+ 
+-const ProcessSelector = enum {
++pub const ProcessSelector = enum {
+     __, // all replicas, standbys, and clients
+     R_, // all (non-standby) replicas
+     R0,
+@@ -2205,7 +2206,7 @@ const ProcessSelector = enum {
+     C0,
+ };
+ 
+-const TestContext = struct {
++pub const TestContext = struct {
+     cluster: *Cluster,
+     log_level: std.log.Level,
+     client_requests: []usize,
+@@ -2355,7 +2356,7 @@ const TestContext = struct {
+     }
+ 
+     /// Returns whether the cluster state advanced.
+-    fn tick(t: *TestContext) bool {
++    pub fn tick(t: *TestContext) bool {
+         const commits_before = t.cluster.state_checker.commits.items.len;
+         t.cluster.tick();
+         return commits_before != t.cluster.state_checker.commits.items.len;
+@@ -2434,7 +2435,7 @@ const TestContext = struct {
+     }
+ };
+ 
+-const TestReplicas = struct {
++pub const TestReplicas = struct {
+     context: *TestContext,
+     cluster: *Cluster,
+     replicas: stdx.BoundedArrayType(u8, constants.members_max),
+@@ -2680,6 +2681,7 @@ const TestReplicas = struct {
+             grid_block: u64, // address
+         },
+     ) void {
++        if (tla.enabled) tla.flush(); // The damage is not part of the event before it.
+         switch (target) {
+             .wal_header => |slot| {
+                 const fault_offset = vsr.Zone.wal_headers.offset(slot * @sizeOf(vsr.Header));
+@@ -2693,6 +2695,9 @@ const TestReplicas = struct {
+                 const fault_sector = @divExact(fault_offset, constants.sector_size);
+                 for (t.replicas.const_slice()) |r| {
+                     t.cluster.storages[r].faults.set(fault_sector);
++                    if (tla.enabled) {
++                        tla.begin_damage(t.cluster, r, "CorruptPrepare", .{ .slot = slot });
++                    }
+                 }
+             },
+             .client_reply => |slot| {
+@@ -2701,6 +2706,9 @@ const TestReplicas = struct {
+                 const fault_sector = @divExact(fault_offset, constants.sector_size);
+                 for (t.replicas.const_slice()) |r| {
+                     t.cluster.storages[r].faults.set(fault_sector);
++                    if (tla.enabled) {
++                        tla.begin_damage(t.cluster, r, "CorruptReply", .{ .slot = slot + 1 });
++                    }
+                 }
+             },
+             .grid_block => |address| {
+@@ -2845,7 +2853,7 @@ const TestReplicas = struct {
+     }
+ };
+ 
+-const TestClients = struct {
++pub const TestClients = struct {
+     context: *TestContext,
+     cluster: *Cluster,
+     clients: stdx.BoundedArrayType(usize, constants.clients_max),
+diff --git a/src/vsr/superblock.zig b/src/vsr/superblock.zig
+index a663e3991fcc38b13a40a9ce7b595024bd226810..bdcd86d0c9296539c7f4c0dcb84f5c8927459a71 100644
+--- a/src/vsr/superblock.zig
++++ b/src/vsr/superblock.zig
+@@ -37,6 +37,7 @@ const constants = @import("../constants.zig");
+ const stdx = @import("stdx");
+ const vsr = @import("../vsr.zig");
+ const log = std.log.scoped(.superblock);
++const tla = @import("tla_trace.zig");
+ 
+ pub const Quorums = @import("superblock_quorums.zig").QuorumsType(.{
+     .superblock_copies = constants.superblock_copies,
+@@ -1309,6 +1310,11 @@ pub fn SuperBlockType(comptime Storage: type) type {
+                     ) != null);
+                 }
+ 
++                if (tla.enabled) switch (context.caller) {
++                    .view_change => tla.begin_at(superblock, "SuperblockDone", .{ .kind = "view" }),
++                    .checkpoint => tla.begin_at(superblock, "SuperblockDone", .{ .kind = "ckpt" }),
++                    .open, .format => {},
++                };
+                 superblock.working.* = working.*;
+                 superblock.staging.* = working.*;
+ 

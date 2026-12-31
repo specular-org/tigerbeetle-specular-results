@@ -1,0 +1,108 @@
+diff --git a/src/vsr/journal.zig b/src/vsr/journal.zig
+index cdda3495d..d101853b1 100644
+--- a/src/vsr/journal.zig
++++ b/src/vsr/journal.zig
+@@ -1289,13 +1289,6 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+             for (cases, 0..) |case, index| journal.recover_slot(Slot{ .index = index }, case);
+             assert(cases.len == slot_count);
+ 
+-            stdx.copy_disjoint(
+-                .exact,
+-                Header.Prepare,
+-                journal.headers_redundant,
+-                journal.headers,
+-            );
+-
+             // Discard headers which we are certain do not belong in the current log_view.
+             // - This ensures that we don't accidentally set our new head op to be a message
+             //   which was truncated but not yet overwritten.
+@@ -1687,7 +1680,13 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+                 assert(header.valid_checksum());
+                 assert(header.cluster == replica.cluster);
+                 assert(header.command == .prepare);
+-                assert(std.meta.eql(header.*, journal.headers_redundant[index]));
++                if (journal.faulty.bit(Slot{ .index = index })) {
++                    // The redundant header stays invalid until the prepare is repaired, such that
++                    // the slot is still faulty if we restart before that. See `header_sector()`.
++                    assert(journal.headers_redundant[index].checksum == 0);
++                } else {
++                    assert(std.meta.eql(header.*, journal.headers_redundant[index]));
++                }
+                 if (header.operation == .reserved) {
+                     assert(header.op == index);
+                 } else {
+diff --git a/src/vsr/replica_test.zig b/src/vsr/replica_test.zig
+index ac5ce9463..816aac557 100644
+--- a/src/vsr/replica_test.zig
++++ b/src/vsr/replica_test.zig
+@@ -701,6 +701,70 @@ test "Cluster: repair: crash, corrupt committed pipeline op, repair it, view-cha
+     try expectEqual(t.replica(.R_).op_head(), 4);
+ }
+ 
++test "Cluster: repair: lost prepare write of committed pipeline op, restart twice; dont nack" {
++    // B1 acks op=3, but its disk loses the write of the prepare. When B1 restarts, it finds the
++    // redundant header without the prepare, so it knows that slot 3 is faulty. B1 must still know
++    // this after the next restart, although its first recovery wrote the sector with the redundant
++    // header of slot 3 (in order to repair the header of op=4).
++    const t = try TestContext.init(.{
++        .replica_count = 3,
++        .client_count = constants.pipeline_prepare_queue_max,
++    });
++    defer t.deinit();
++
++    var c = t.clients(.{});
++    try c.request(2, 2);
++
++    var a0 = t.replica(.A0);
++    var b1 = t.replica(.B1);
++    var b2 = t.replica(.B2);
++
++    const b1_memory = t.cluster.storages[b1.index()].memory;
++    const prepare_offset = vsr.Zone.wal_prepares.offset(3 * constants.message_size_max);
++    const prepare = b1_memory[prepare_offset..][0..constants.sector_size];
++    const prepare_before = prepare.*;
++    const header_offset = vsr.Zone.wal_headers.offset(4 * @sizeOf(vsr.Header));
++    const header = b1_memory[header_offset..][0..@sizeOf(vsr.Header)];
++    const header_before = header.*;
++
++    // B2 never receives op=3 and op=4.
++    b2.drop_all(.R_, .bidirectional);
++    try c.request(4, 4);
++
++    b1.stop();
++    // The disk lost the write of prepare=3.
++    prepare.* = prepare_before;
++    // B1 crashed after it wrote prepare=4, but before it wrote op=4's redundant header.
++    header.* = header_before;
++
++    // Only A0 has prepare=3, but A0 is down.
++    a0.stop();
++    b2.pass_all(.R_, .bidirectional);
++    a0.drop_all(.R_, .outgoing);
++
++    // The cluster is stuck trying to repair op=3 (requesting the prepare).
++    // B2 can nack op=3, but B1 *must not*.
++    try b1.open();
++    t.run();
++    try expectEqual(b1.status(), .view_change);
++    try expectEqual(b1.op_head(), 4);
++
++    // The same is true after another restart.
++    b1.stop();
++    try b1.open();
++    t.run();
++    try expectEqual(b1.status(), .view_change);
++    try expectEqual(b1.op_head(), 4);
++
++    // A0 provides prepare=3.
++    a0.pass_all(.R_, .outgoing);
++    try a0.open();
++    t.run();
++    try expectEqual(t.replica(.R_).status(), .normal);
++    try expectEqual(t.replica(.R_).commit(), 4);
++    try expectEqual(t.replica(.R_).op_head(), 4);
++}
++
+ test "Cluster: repair: corrupt reply" {
+     const t = try TestContext.init(.{ .replica_count = 3 });
+     defer t.deinit();

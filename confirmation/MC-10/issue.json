@@ -1,0 +1,116 @@
+{
+  "id": "MC-10",
+  "title": "Two of three replicas can never elect a primary after a state-synced replica loses power with a checkpoint block unwritten and the primary is lost",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "sync_grid_done() only checks that the state machine is open and the tables are synced. on_block hands a received block to waiting reads before it is written, so a syncing replica acknowledges ops beyond trigger + pipeline, and thereby vouches for its checkpoint, while free set, client sessions or manifest blocks of this checkpoint are not on its disk.",
+  "trigger": "Three replicas. b1 goes offline before its own checkpoint C is on disk. b2 state syncs to C and one write of a block of C itself hangs for seconds. b2 acknowledges ops beyond trigger(C) + pipeline, loses power before the write completes and before its next checkpoint, and the primary a0 is lost for good.",
+  "consequence": "The two remaining replicas start view changes forever and answer no client: b1 forfeits because C counts as durable, b2 cannot open C because no replica has the block. Restarts and `tigerbeetle recover` do not help. No committed op is lost.",
+  "sites": [
+    "src/vsr/replica.zig:sync_grid_done",
+    "src/vsr/replica.zig:sync_enqueue_tables",
+    "src/vsr/replica.zig:on_block",
+    "src/vsr/replica.zig:op_prepare_ok_max",
+    "src/vsr/replica.zig:on_join_view"
+  ],
+  "actions": [
+    "MCScheduled",
+    "MCSendExitView",
+    "MCOnExitViewQuorum"
+  ],
+  "invariants": [
+    "DurableCheckpointObtainable",
+    "ViewChangeCompletes"
+  ],
+  "premises": [
+    "A write that is queued or in flight is lost on power loss or an OS crash (O_DIRECT and dsync on Linux).",
+    "The write must hang until the synced replica has caught up with the log (2.5 to 16 s in the tests). With ordinary simulated write times: 0 outages in 400 runs.",
+    "b1 cannot create the checkpoint itself: it went offline before it learned of the commit, or its log replay takes longer than about 6 s and is interrupted by the next view change.",
+    "The lost primary does not return with its data file.",
+    "Reproduced at level 1 (controlled timing) with three replicas and the unit test configuration; not tested with six replicas."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_block(self: *Replica, message: *const Message.Block) void {",
+      "end": "        fn on_ping_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn sync_client_replies_done(self: *const Replica) bool {",
+      "end": "        fn release_transition(self: *Replica, source: SourceLocation) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn op_prepare_ok_max(self: *const Replica) u64 {",
+      "end": "            return op_checkpoint_trigger + constants.pipeline_prepare_queue_max;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            const op_checkpoint_max =",
+      "end": "        // When other replicas receive the View message, they replace their log and"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn commit_start_journal_callback(",
+      "end": "        fn commit_prefetch(self: *Replica) enum { ready, pending } {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_prepare_ok(self: *Replica, header: *const Header.Prepare) void {",
+      "end": "        fn send_prepare_oks_after_syncing_tables(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/grid_blocks_missing.zig"
+    },
+    {
+      "root": "work",
+      "path": "spec/base.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/Schedules.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_checkpoint_sync_blocks_lost.cfg"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_checkpoint_sync_blocks_live.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-10/report.md",
+    "confirmation/MC-10/investigation.md",
+    "confirmation/MC-10/candidate_fix.patch",
+    "repro/test_bugMC-10_sync_vouches_before_written.sh",
+    "repro/test_bugMC-10_sync_vouches_before_written.zig",
+    "confirmation/MC-10/logs/repro_affected.log",
+    "confirmation/MC-10/logs/repro_affected_with_replica_logs.log",
+    "confirmation/MC-10/logs/repro_fixed.log",
+    "confirmation/MC-10/logs/batch_affected_natural_write.log",
+    "confirmation/MC-10/logs/batch_affected_natural_read.log",
+    "confirmation/MC-10/logs/batch_affected_targeted_write.log",
+    "confirmation/MC-10/logs/batch_affected_targeted_read.log",
+    "confirmation/MC-10/logs/batch_affected_any_write.log",
+    "confirmation/MC-10/logs/batch_affected_any_read.log",
+    "confirmation/MC-10/logs/batch_fixed_targeted_write.log",
+    "confirmation/MC-10/logs/batch_fixed_targeted_read.log",
+    "confirmation/MC-10/logs/batch_fixed_any_write.log",
+    "confirmation/MC-10/logs/batch_fixed_any_read.log",
+    "spec/output/MC_hunt_checkpoint_sync_blocks_lost.bfs1.out",
+    "spec/output/MC_hunt_checkpoint_sync_blocks_live.bfs1.out"
+  ]
+}

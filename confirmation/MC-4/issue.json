@@ -1,0 +1,113 @@
+{
+  "id": "MC-4",
+  "title": "A power loss that tears the newest prepare in the first log cycle leaves the cluster unavailable, and a single replica cannot start again",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "Formatting writes a valid reserved redundant header into every WAL slot. Until a slot is written for the first time, a prepare that is torn there lies next to this header. torn_prepares() returns without truncating anything when the redundant header is reserved, because it takes that for the trace of an earlier corruption. The slot stays faulty (case @B, decision vsr), op_head_certain() is false, and the replica opens in recovering_head, or exits with WALCorrupt if it is the only replica. The previous implementation, until release 0.16.3, truncated the prepare in this case.",
+  "trigger": "The newest prepare is torn while the log of the data file has not wrapped yet (a new data file, or one replaced with `tigerbeetle recover`): its first sector is durable, the rest is not. With Direct I/O this takes a power loss or a kernel crash. Without Direct I/O (`--development`, for example on tmpfs) killing the server is enough. With more than one replica, so many of them are torn or down that the others are fewer than the view-change quorum: two of three torn, one of three torn and one down, one of two torn, three of six torn.",
+  "consequence": "All replicas run, but the torn ones ignore every view-change message, so no view starts and no request is served. The state is on disk: restarting does not help, and `tigerbeetle recover` does not finish. A single replica exits with `error: WALCorrupt` on every start.",
+  "sites": [
+    "src/vsr/journal.zig:torn_prepares",
+    "src/vsr/journal.zig:recover_slots",
+    "src/vsr/replica.zig:open",
+    "src/vsr/replica.zig:op_head_certain",
+    "src/vsr/replica_format.zig:queue_format_wal"
+  ],
+  "actions": [
+    "MCPrepareAnonymous",
+    "MCPowerLoss",
+    "MCPowerCrash",
+    "MCPowerBack",
+    "MCRestart",
+    "LiveSendExitView"
+  ],
+  "invariants": [
+    "ViewChangeCompletes",
+    "ViewChangeCompletesWithAll"
+  ],
+  "premises": [
+    "A prepare of up to 1 MiB is not written atomically: a power loss can leave only its first sectors on disk.",
+    "The log of the data file has not wrapped: fewer than 1024 ops since it was created by `tigerbeetle format` or `tigerbeetle recover`.",
+    "All replicas of the old view stopped. A primary that stays in normal status, or a view-change quorum of replicas with a certain log, heals the torn replica with a view message.",
+    "With Direct I/O the power loss was simulated: the replica's own write was shortened to its first sector through its io_uring queue, then the replica was stopped and killed. Without Direct I/O a plain SIGKILL under load was enough. No data file was edited.",
+    "Observed with release 0.16.4, release 0.18.2 and commit aea893f0; release 0.16.3 truncates the torn prepare and serves."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn recover_slots(journal: *Journal) void {",
+      "end": "        /// Repair the redundant headers for slots with decision=fix, one sector at a time."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "const recovery_cases = table: {",
+      "end": "const case_cut_torn = Case{"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn write_prepare_header(write: *Journal.Write) void {",
+      "end": "            write_callback(replica, wrote);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica_format.zig",
+      "start": "pub fn slot_header(cluster: u128, slot: u64) Header.Prepare {",
+      "end": "        Header.Prepare.reserve(cluster, slot);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "                if (self.journal.faulty.count > 0) return error.WALCorrupt;",
+      "end": "                        self.transition_to_recovering_head_from_recovering_status();"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn op_head_certain(self: *const Replica) bool {",
+      "end": "        /// The op of the highest checkpointed prepare."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_exit_view_message(",
+      "end": "                    if (message.header.view == self.view and self.status == .normal) {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_view(self: *Replica, message: *Message.View) void {",
+      "end": "                assert(self.status == .normal or self.status == .recovering_head);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "pub fn quorums(replica_count: u8) struct {",
+      "end": "test \"quorums\" {"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_wal_recovery_live.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-4/investigation.md",
+    "repro/test_bugMC-4_torn_prepare_first_log_cycle.py",
+    "confirmation/MC-4/logs/tmpfs-all-scenarios-3-trials.log",
+    "confirmation/MC-4/logs/disk-direct-io.log",
+    "confirmation/MC-4/logs/tmpfs-long-300s.log",
+    "confirmation/MC-4/logs/level0-kill9.log",
+    "confirmation/MC-4/logs/level0-buffered-single.log",
+    "confirmation/MC-4/logs/level0-buffered-single-wrapped-control.log",
+    "confirmation/MC-4/logs/level0-buffered-single-0.18.2.log",
+    "confirmation/MC-4/logs/level0-buffered-single-0.16.3-control.log",
+    "confirmation/MC-4/logs/level0-buffered-cluster.log",
+    "confirmation/MC-4/logs/release-0.16.3.log",
+    "confirmation/MC-4/logs/release-0.16.4.log",
+    "confirmation/MC-4/logs/release-0.18.2.log",
+    "spec/output/MC_hunt_wal_recovery_live.bfs1.out",
+    "spec/output/MC_hunt_wal_recovery_live.all.bfs1.out"
+  ]
+}

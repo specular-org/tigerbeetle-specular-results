@@ -1,0 +1,76 @@
+{
+  "id": "MC-13",
+  "title": "A primary whose wall clock is ahead expires open pending transfers early and moves the timestamps of the whole cluster ahead",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "on_pulse_timeout raises prepare_timestamp to the raw OS clock of the primary (clock.realtime()) instead of the time agreed on by a quorum of clocks (clock.realtime_synchronized()). on_request skips the clock check for client 0, so the pulse is prepared with that time and replicated to all replicas.",
+  "trigger": "The wall clock of the primary is ahead of the other replicas while a pulse is due: a pending transfer has a timeout that ends before the wrong time, or the primary has not run a pulse since it started.",
+  "consequence": "Pending transfers expire before their timeout and can no longer be posted (pending_transfer_expired). Timestamps of later accounts and transfers are ahead by the clock error, also after the clock is corrected, after fail-over and after a restart of all replicas. Until true time catches up, new pending transfers do not expire.",
+  "sites": [
+    "src/vsr/replica.zig:on_pulse_timeout",
+    "src/vsr/replica.zig:on_request",
+    "src/vsr/replica.zig:primary_pipeline_prepare"
+  ],
+  "actions": [
+    "ClockJump",
+    "OnPulseTimeout"
+  ],
+  "invariants": [
+    "PulseTimestampBounded"
+  ],
+  "premises": [
+    "A cluster of two or more replicas; a cluster of one uses its own clock for client requests too, by design.",
+    "A wrong wall clock on the primary is a fault the design covers (header comment of src/vsr/clock.zig, docs/coding/time.md).",
+    "Backups do not compare the timestamp of a prepare with their own clock, and prepare_timestamp and commit_timestamp never go back.",
+    "The reproduction runs unmodified binaries and shifts clock_gettime(CLOCK_REALTIME) of one process from outside; it does not depend on the model."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_pulse_timeout(self: *Replica) void {",
+      "end": "        fn on_upgrade_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_request(self: *Replica, message: *Message.Request) void {",
+      "end": "        /// Replication is simple, with a single code path for the primary and backups."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            // Guard against the wall clock going backwards by taking the max with timestamps",
+      "end": "            assert(self.state_machine.prepare_timestamp > self.state_machine.commit_timestamp);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/clock.zig",
+      "start": "pub fn realtime(self: *Clock) i64 {",
+      "end": "pub fn round_trip_time_median_ns(self: *const Clock) ?u64 {"
+    },
+    {
+      "root": "source",
+      "path": "src/state_machine.zig",
+      "start": "fn ExpirePendingTransfersWorkerType(comptime StateMachine: type) type {",
+      "end": "        /// Gets the maximum number of results for `create_transfer` and its deprecated versions."
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_time_pulse.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-13/investigation.md",
+    "confirmation/MC-13/fix.patch",
+    "confirmation/MC-13/logs/main.txt",
+    "confirmation/MC-13/logs/one_minute.txt",
+    "confirmation/MC-13/logs/production_bug.txt",
+    "confirmation/MC-13/logs/production_control.txt",
+    "confirmation/MC-13/logs/fixed.txt",
+    "confirmation/MC-13/logs/earlier/ab/baseline.txt",
+    "repro/test_bugMC-13_pulse_clock.py",
+    "repro/test_bugMC-13_wallclock.c",
+    "spec/output/MC_hunt_time_pulse.bfs1.out"
+  ]
+}

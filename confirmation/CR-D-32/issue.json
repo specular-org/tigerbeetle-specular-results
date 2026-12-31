@@ -1,0 +1,73 @@
+{
+  "id": "CR-D-32",
+  "title": "After a client is evicted, queued requests never complete and the next request aborts the application",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "client_eviction_callback cancels only the request in flight and leaves the batches in the pending queue, although no reply will ever arrive to drain it. batch_enqueue then asserts that the pending queue is empty.",
+  "trigger": "A client whose session was replaced by newer client sessions submits two or more requests at once, receives the eviction as the answer to the first, and later submits another request.",
+  "consequence": "The queued requests get no completion callback until the client is closed, so callers wait forever. The next request aborts the whole application process with SIGABRT.",
+  "sites": [
+    "src/clients/c/tb_client/context.zig:client_eviction_callback",
+    "src/clients/c/tb_client/context.zig:batch_enqueue"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The server evicts live clients: at most 64 sessions exist, the least recently active one is replaced when a new client registers, and sessions of closed clients stay in the table.",
+    "Applications share one client between threads or tasks, so requests are queued behind the one in flight. With at most one outstanding request the eviction is handled correctly.",
+    "Released client libraries are built in ReleaseSafe mode, where assertions are enabled.",
+    "No language client closes or replaces the client on eviction, and none waits with a timeout."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/context.zig",
+      "start": "        fn io_thread(self: *Context) void {",
+      "end": "        // VTable functions called by `ClientInterface`, which are thread-safe."
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/batch.zig",
+      "start": "    pub fn enqueue(",
+      "end": "    /// Writes the contents of `batch.data` to the output buffer,"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        pub fn on_messages(message_bus: *MessageBus, buffer: *MessageBuffer) void {",
+      "end": "        pub fn tick(self: *Client) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        fn on_eviction(self: *Client, eviction: *const Message.Eviction) void {",
+      "end": "        fn on_pong_client(self: *Client, pong: *const Message.PongClient) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn client_table_entry_create(self: *Replica, reply: *Message.Reply) void {",
+      "end": "            log.debug(\"{f}: client_table_entry_create: write (client={} session={} request={})\", .{"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_request_message_duplicate(self: *Replica, message: *const Message.Request) bool {",
+      "end": "        fn on_request_repeat_reply("
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-32/investigation.md",
+    "confirmation/CR-D-32/candidate-fix.patch",
+    "confirmation/CR-D-32/logs/head.txt",
+    "confirmation/CR-D-32/logs/debug.txt",
+    "confirmation/CR-D-32/logs/disk.txt",
+    "confirmation/CR-D-32/logs/close.txt",
+    "confirmation/CR-D-32/logs/fixed.txt",
+    "confirmation/CR-D-32/logs/parent.txt",
+    "confirmation/CR-D-32/logs/bad.txt",
+    "confirmation/CR-D-32/logs/earlier-runs.txt",
+    "repro/test_bugCR-D-32_evicted_client.py",
+    "repro/test_bugCR-D-32_evicted_client.c"
+  ]
+}

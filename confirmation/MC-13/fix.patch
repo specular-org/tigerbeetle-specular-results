@@ -1,0 +1,16 @@
+diff --git a/src/vsr/replica.zig b/src/vsr/replica.zig
+index 93b60b8cb..f2487381a 100644
+--- a/src/vsr/replica.zig
++++ b/src/vsr/replica.zig
+@@ -3972,7 +3972,10 @@ pub fn ReplicaType(
+ 
+             // To decide whether or not to `pulse` a time-dependant
+             // operation, the State Machine needs an updated `prepare_timestamp`.
+-            const realtime = self.clock.realtime();
++            // Use the time agreed on by the cluster, as for client requests: `prepare_timestamp`
++            // never goes back, so the wrong clock of one primary would move the time of the whole
++            // cluster. Without agreement on the time, do not expire anything.
++            const realtime = self.clock.realtime_synchronized() orelse return;
+             const timestamp = @max(
+                 self.state_machine.prepare_timestamp,
+                 @as(u64, @intCast(realtime)),

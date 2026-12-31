@@ -1,0 +1,40 @@
+{
+  "id": "CR-D-49",
+  "title": "Restarting a replica on a block device fails with DeviceBusy while the kernel still holds the device for the terminated process",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "open_data_file opens a block device with O_EXCL exactly once and returns error.DeviceBusy on EBUSY. The retry that covers the case that io_uring keeps the data file of a terminated process open is only around the flock() that comes after the open.",
+  "trigger": "A replica whose data file is a block device is stopped or killed with storage I/O in flight that outlasts the exit of the process, and is started again right away.",
+  "consequence": "The new process exits with status 1. With the settings of the documented systemd unit, which has no Restart=, the replica stays down until somebody starts it again, although the device is free again after 17 to 157 ms. A regular data file survives the same situation.",
+  "sites": ["src/stdx/io/linux.zig:open_data_file"],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The data file is a block device and Direct I/O is not disabled, so that it is opened with O_EXCL.",
+    "Linux 5.11 to 7.3: a process can exit while its io_uring storage I/O is still in flight. Linux 7.4 waits for it (torvalds/linux 044e5f30b3e0).",
+    "The storage is slow enough at the moment of the stop that I/O outlasts the exit of the process (42 to 320 ms measured). No failure in 25 restarts on a RAM-backed device.",
+    "Nothing restarts the replica automatically. A supervisor such as systemd with Restart=always recovers it with one or two extra starts.",
+    "In-place upgrades (execveat) are not affected, because exec waits for all io_uring requests."
+  ],
+  "dependencies": [
+    {"root": "source", "path": "src/stdx/io/linux.zig", "start": "    pub fn open_data_file(", "end": "        assert(flags.ACCMODE == .RDONLY or lock_acquired);"},
+    {"root": "source", "path": "src/storage.zig", "start": "            const dir_fd = try io.open_dir(dirname);", "end": "            errdefer stdx.posix.close(fd);"},
+    {"root": "source", "path": "src/tigerbeetle/main.zig", "start": "            var storage = try Storage.init(&io, &tracer, .{", "end": "            defer storage.deinit();"},
+    {"root": "source", "path": "docs/operating/deploying/systemd.md"}
+  ],
+  "evidence": [
+    "confirmation/CR-D-49/investigation.md",
+    "repro/test_bugCR-D-49_block_device_restart.py",
+    "repro/test_bugCR-D-49_systemd_restart.py",
+    "confirmation/CR-D-49/logs/1-level0-block-disk.log",
+    "confirmation/CR-D-49/logs/2-control-file-ram-200ms-a.log",
+    "confirmation/CR-D-49/logs/2-control-file-ram-200ms-b.log",
+    "confirmation/CR-D-49/logs/3-level1-block-disk-sigkill.log",
+    "confirmation/CR-D-49/logs/4-level1-block-ram-200ms-a.log",
+    "confirmation/CR-D-49/logs/4-level1-block-ram-200ms-b.log",
+    "confirmation/CR-D-49/logs/5-systemd-control-file.log",
+    "confirmation/CR-D-49/logs/6-systemd-block-documented-unit-a.log",
+    "confirmation/CR-D-49/logs/6-systemd-block-documented-unit-b.log",
+    "confirmation/CR-D-49/logs/7-systemd-block-restart-always.log"
+  ]
+}

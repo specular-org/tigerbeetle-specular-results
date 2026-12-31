@@ -1,0 +1,123 @@
+{
+  "id": "MC-15",
+  "title": "When the primary's disk hangs, the cluster stops answering clients and no other replica takes over until the disk recovers or the primary is killed",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "on_prepare_ok stops primary_abdicate_timeout as soon as the last pending prepare has its replication quorum, before the primary has executed it. If the disk hangs, the running commit waits forever for one of the two client_replies writes, and commit_pipeline returns for every later prepare. No other timer watches whether the primary makes progress, so it never abdicates and its commit heartbeats keep the backups from starting a view change.",
+  "trigger": "The primary's disk stops completing I/O without returning an error, its process and network stay healthy, and clients keep sending requests.",
+  "consequence": "Once two replies wait for the disk, no client is answered. The outage lasts until the disk answers, the kernel returns an error, or the primary is killed; 300 s were observed, 30 times the abdication timeout.",
+  "sites": [
+    "src/vsr/replica.zig:on_prepare_ok",
+    "src/vsr/replica.zig:commit_pipeline",
+    "src/vsr/replica.zig:commit_reply_setup",
+    "src/vsr/replica.zig:primary_pipeline_prepare",
+    "src/vsr/replica.zig:send_commit"
+  ],
+  "actions": [
+    "MCDiskHangs",
+    "MCOnRequest",
+    "MCOnPrepareOk",
+    "MCSendCommit",
+    "MCOnAbdicateTimeout"
+  ],
+  "invariants": [
+    "PrimaryServesOrSteps"
+  ],
+  "premises": [
+    "A disk can stop completing I/O without an error for longer than the abdication timeout of 10 s, for example a paused EBS volume with a high nvme_core.io_timeout.",
+    "The replication quorum can be reached without the primary's own journal write (2 of 3 replicas).",
+    "No other mechanism makes a primary in normal status leave its view while its heartbeats arrive.",
+    "The storage layer has no deadline for an I/O; only an I/O error stops the process."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_prepare_ok(self: *Replica, message: *Message.PrepareOk) void {",
+      "end": "                self.primary_abdicate_timeout.stop();"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_commit(self: *Replica, message: *const Message.Commit) void {",
+      "end": "                self.commit_fault.signal(self.clock.monotonic());"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_primary_abdicate_timeout(self: *Replica) void {",
+      "end": "            self.primary_abdicating = true;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn commit_pipeline(self: *Replica) void {",
+      "end": "        fn commit_journal(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn commit_start_pipeline(self: *Replica) void {",
+      "end": "        fn commit_start_journal(self: *Replica) enum { pending, ready } {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn commit_reply_setup(self: *Replica) enum { ready, pending } {",
+      "end": "            self.client_replies.ready(commit_reply_setup_callback);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn primary_pipeline_prepare(self: *Replica, request: Request) void {",
+      "end": "                self.primary_abdicate_timeout.start();"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_commit(self: *Replica, now: Instant) void {",
+      "end": "            self.send_header_to_other_replicas_and_standbys(@bitCast(Header.Commit{"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client_replies.zig",
+      "start": "        pub fn ready_sync(client_replies: *ClientReplies) bool {",
+      "end": "            return client_replies.writes.available() > 0;"
+    },
+    {
+      "root": "source",
+      "path": "src/storage.zig",
+      "start": "        fn on_write(self: *Storage, completion: *IO.Completion, result: IO.WriteError!usize) void {",
+      "end": "                error.InputOutput => @panic(\"latent sector error: no spare sectors to reallocate\"),"
+    },
+    {
+      "root": "source",
+      "path": "src/config.zig",
+      "start": "    client_replies_iops_write_max: u16 = 2,",
+      "end": "    client_replies_iops_write_max: u16 = 2,"
+    },
+    {
+      "root": "work",
+      "path": "spec/base.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_time_pulse_disk_live.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-15/investigation.md",
+    "repro/test_bugMC-15_hung_primary_disk.py",
+    "repro/test_bugMC-15_hangfs.c",
+    "confirmation/MC-15/logs/main.log",
+    "confirmation/MC-15/logs/long.log",
+    "confirmation/MC-15/logs/slow.log",
+    "confirmation/MC-15/logs/fixed.log",
+    "confirmation/MC-15/candidate_fix.patch",
+    "spec/output/MC_hunt_time_pulse_disk_live.bfs1.out"
+  ]
+}

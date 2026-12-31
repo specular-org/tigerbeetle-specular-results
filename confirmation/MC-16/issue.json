@@ -1,0 +1,108 @@
+{
+  "id": "MC-16",
+  "title": "Cluster stays unavailable when client requests cannot reach the primary but its heartbeats still arrive",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "Only a received request or a waiting prepare starts the primary's abdication timer, and backups judge the primary by heartbeats and prepares alone. Backups forward requests without tracking whether the cluster then makes progress, so nobody starts a view change.",
+  "trigger": "The network path towards the primary loses the packets that carry requests, both from the client and from the forwarding backups, while acknowledgements and heartbeats still pass. A path-MTU black hole in front of the primary does this to every request larger than one packet.",
+  "consequence": "The client's request is never answered while the network fault lasts, although a healthy majority could elect a new primary in about 2 s.",
+  "sites": [
+    "src/vsr/replica.zig:on_commit",
+    "src/vsr/replica.zig:ignore_request_message_backup",
+    "src/vsr/replica.zig:tick_normal_heartbeat_fault",
+    "src/vsr/replica.zig:on_primary_abdicate_timeout"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Requests forwarded by backups are lost as well; if only the direct client link is down, forwarding keeps the cluster available.",
+    "Bare TCP acknowledgements towards the primary still arrive; if every packet is lost, TCP stalls the heartbeats and a view change follows.",
+    "The primary has no prepare waiting for a quorum; otherwise it abdicates after 10 s.",
+    "Linux net.ipv4.tcp_mtu_probing keeps its default of 0.",
+    "Known upstream and unfixed at the tested revision: https://github.com/tigerbeetle/tigerbeetle/pull/3528",
+    "The conclusion rests on runs of the unmodified binary, not on the model. It corresponds to the counterexample of PrimaryServesOrSteps under MC_hunt_time_pulse_requests_live.cfg."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn tick_normal_heartbeat_fault(self: *Replica) void {",
+      "end": "        /// Called by the MessageBus to deliver a message to the replica."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_request(self: *Replica, message: *Message.Request) void {",
+      "end": "        /// Replication is simple, with a single code path for the primary and backups."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_prepare_ok(self: *Replica, message: *Message.PrepareOk) void {",
+      "end": "        fn on_reply(self: *Replica, message: *Message.Reply) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_commit(self: *Replica, message: *const Message.Commit) void {",
+      "end": "        fn on_repair(self: *Replica, message: *Message.Prepare) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_exit_view(self: *Replica, message: *Message.ExitView) void {",
+      "end": "        /// JV serves two purposes:"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_primary_abdicate_timeout(self: *Replica) void {",
+      "end": "        fn on_exit_view_window_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_request_message_backup(self: *Replica, message: *Message.Request) void {",
+      "end": "        fn ignore_request_message_upgrade(self: *Replica, message: *const Message.Request) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_commit(self: *Replica, now: Instant) void {",
+      "end": "        fn pulse_enabled(self: *const Replica) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        fn on_request_timeout(self: *Client) void {",
+      "end": "        /// The caller owns the returned message, if any, which has exactly 1 reference."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        fn send_request_with_hedging(self: *Client, message: *Message.Request) void {",
+      "end": "        fn send_request_for_the_first_time(self: *Client, message: *Message.Request) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/fault_detector.zig"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica_test.zig",
+      "start": "test \"Cluster: network: partition primary-all (isolate primary, asymmetric, send-only)\" {",
+      "end": "test \"Cluster: network: partition client-primary (symmetric)\" {"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-16/investigation.md",
+    "repro/test_bugMC-16_primary_keeps_role.py",
+    "confirmation/MC-16/logs/final.txt",
+    "confirmation/MC-16/logs/primary0.txt",
+    "confirmation/MC-16/logs/primary2.txt",
+    "confirmation/MC-16/logs/six.txt",
+    "confirmation/MC-16/logs/excerpt_large-to-primary-2.txt",
+    "confirmation/MC-16/logs/excerpt_second-client-2.txt",
+    "spec/output/MC_hunt_time_pulse_requests_live.bfs1.out"
+  ]
+}

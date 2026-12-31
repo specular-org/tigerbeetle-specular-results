@@ -1,0 +1,32 @@
+diff --git a/src/stdx/io/darwin.zig b/src/stdx/io/darwin.zig
+index 5b991dddc..48560a54e 100644
+--- a/src/stdx/io/darwin.zig
++++ b/src/stdx/io/darwin.zig
+@@ -1123,11 +1123,22 @@ pub const IO = struct {
+     /// Darwin's fsync() syscall does not flush past the disk cache. We must use F_FULLFSYNC
+     /// instead.
+     /// https://twitter.com/TigerBeetleDB/status/1422491736224436225
+-    fn fs_sync(fd: fd_t) !void {
+-        // TODO: This is of dubious safety - it's _not_ safe to fall back on posix.fsync unless it's
+-        // known at startup that the disk (eg, an external disk on a Mac) doesn't support
+-        // F_FULLFSYNC.
+-        _ = posix.fcntl(fd, posix.F.FULLFSYNC, 1) catch return posix.fsync(fd);
++    fn fs_sync(fd: fd_t) posix.SyncError!void {
++        while (true) {
++            const rc = posix.system.fcntl(fd, posix.F.FULLFSYNC, @as(usize, 1));
++            switch (posix.errno(rc)) {
++                .SUCCESS => return,
++                .INTR => continue,
++                // The file system has no F_FULLFSYNC, so a plain fsync is the most it can offer.
++                .OPNOTSUPP, .NOTTY => return posix.fsync(fd),
++                // Anything else is a failed flush. A plain fsync doesn't flush the disk cache, so
++                // it could succeed and hide the error.
++                .IO => return error.InputOutput,
++                .NOSPC => return error.NoSpaceLeft,
++                .DQUOT => return error.DiskQuota,
++                else => |err| return stdx.unexpected_errno("fcntl(F_FULLFSYNC)", err),
++            }
++        }
+     }
+ 
+     /// Allocates a file contiguously using fallocate() if supported.

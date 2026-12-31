@@ -1,0 +1,55 @@
+{
+  "id": "MC-12",
+  "title": "New clients are evicted as \"too new\" by an old primary that was cut off during an upgrade, although the cluster already runs their release",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "A primary answers a request or client ping of a newer release with the eviction client_release_too_high. It compares the release only with its own and does not check whether it has been replaced. The client discards evictions of older views, but a client that has just started has view 0 and cannot recognize the old primary.",
+  "trigger": "All replicas have announced the new release, then the primary loses its connections to the other replicas but not to the clients. The others start a new view and finish the upgrade. An application with the new client library starts and its first request or ping reaches the old primary.",
+  "consequence": "The application gets client_release_too_high (Python: ClientReleaseTooHighError) although the cluster runs the client's release and serves other clients. The client object stays unusable, also after the network is repaired and all replicas have upgraded. The log advises to downgrade the client. With replica 0 as the old primary, which a new client always contacts first, 80 of 80 new clients were rejected; with replica 1 or 2 it was 69 of 160.",
+  "sites": [
+    "src/vsr/replica.zig:ignore_request_message",
+    "src/vsr/replica.zig:ignore_ping_client",
+    "src/vsr/client.zig:on_eviction"
+  ],
+  "actions": ["OnRequest", "ClientOnEviction", "ClientUpgrade", "ClientSend"],
+  "invariants": ["EvictionSound"],
+  "premises": [
+    "A partition can separate the primary from the other replicas while clients still reach it.",
+    "The partition begins after the primary has announced the new release in its pings and before it has restarted into it.",
+    "Clients are upgraded once the cluster runs the new release, as docs/operating/upgrading.md describes.",
+    "The client has not received a pong or reply of the newer view yet; a client that knows the newer view ignores the eviction.",
+    "Reproduced with three replicas on one host, tmpfs, and the Python client; clients of other languages share tb_client but were not run."
+  ],
+  "dependencies": [
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn ignore_ping_client(self: *Replica, message: *const Message.PingClient) bool {", "end": "        fn ignore_prepare_ok(self: *Replica, message: *const Message.PrepareOk) bool {"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn ignore_request_message(self: *Replica, message: *Message.Request) bool {", "end": "        fn ignore_request_message_backup(self: *Replica, message: *Message.Request) void {"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        pub fn primary(self: *const Replica) bool {", "end": "        fn backup(self: *const Replica) bool {"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn send_eviction_message_to_client(", "end": "        fn send_reply_message_to_client(self: *Replica, reply: *Message.Reply) void {"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn on_ping(self: *Replica, message: *const Message.Ping) void {", "end": "        fn on_pong(self: *Replica, message: *const Message.Pong) void {"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn on_primary_abdicate_timeout(self: *Replica) void {", "end": "        fn on_commit_message_timeout(self: *Replica) void {"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn on_upgrade_timeout(self: *Replica) void {", "end": "        fn on_commit_stall_timeout(self: *Replica) void {"},
+    {"root": "source", "path": "src/vsr/client.zig", "start": "        /// The highest view number seen by the client in messages exchanged with the cluster. Used", "end": "        view: u32 = 0,"},
+    {"root": "source", "path": "src/vsr/client.zig", "start": "        fn on_eviction(self: *Client, eviction: *const Message.Eviction) void {", "end": "        fn on_reply(self: *Client, reply: *Message.Reply) void {"},
+    {"root": "source", "path": "src/vsr/client.zig", "start": "        fn send_request_with_hedging(self: *Client, message: *Message.Request) void {", "end": "        fn send_request_for_the_first_time(self: *Client, message: *Message.Request) void {"},
+    {"root": "source", "path": "src/vsr.zig", "start": "pub fn quorums(replica_count: u8) struct {", "end": "test \"quorums\" {"},
+    {"root": "source", "path": "src/clients/c/tb_client/context.zig", "start": "        fn batch_cancel(self: *Context, batch_list: *Batch) void {", "end": "        fn batch_enqueue(self: *Context, batch: *Batch) void {"},
+    {"root": "work", "path": "spec/MC_hunt_stale_primary_release.cfg"}
+  ],
+  "evidence": [
+    "confirmation/MC-12/investigation.md",
+    "repro/test_bugMC-12_stale_primary_evicts_upgraded_client.py",
+    "confirmation/MC-12/logs/final/request-stale1-during.txt",
+    "confirmation/MC-12/logs/final/request-stale1-before.txt",
+    "confirmation/MC-12/logs/final/request-stale2-before.txt",
+    "confirmation/MC-12/logs/final/request-stale0-during.txt",
+    "confirmation/MC-12/logs/final/ping-stale0-during.txt",
+    "confirmation/MC-12/logs/final/ping-stale1-during.txt",
+    "confirmation/MC-12/logs/published/during.txt",
+    "confirmation/MC-12/logs/published/before.txt",
+    "confirmation/MC-12/logs/published/stale0.txt",
+    "confirmation/MC-12/logs/published/stale2.txt",
+    "confirmation/MC-12/logs/published/ping.txt",
+    "confirmation/MC-12/logs/published/ping0.txt",
+    "spec/output/MC_hunt_stale_primary_release.bfs1.out"
+  ]
+}

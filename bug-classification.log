@@ -1,0 +1,124 @@
+I'll load the skill first, since it's the single source of methodology here.
+using Skill
+running ls -la /mnt/run/likelihood/run/tigerbeetle/.specular-output/ /mnt/run/likelihood/run/tigerbeetle/ 2>&1 | head -100; wc /mnt/run/likelihood/run/tigerbeetle/.s...
+running ls -laR /users/user/.claude/skills/bug-classification; wc /users/user/.claude/skills/bug-classification/*; cat /users/user/.claude/skills/bug-classification/...
+running cat /mnt/run/likelihood/run/tigerbeetle/.specular-output/.bug-classification-prompt.md; echo ------; cat /mnt/run/likelihood/run/tigerbeetle/.specular-output...
+Before reading the record I'll capture checksums and mtimes of both confirmation files, so I can prove they're unchanged at the end. I'll also map the record's structure.
+running cd /mnt/run/likelihood/run/tigerbeetle/.specular-output/ && mkdir -p /tmp/bugclass-check && stat -c '%n %Y %y %s' .confirmed-bugs.md confirmed-bugs.md | tee...
+running cd /mnt/run/likelihood/run/tigerbeetle/.specular-output/ && grep -n '^## ' .confirmed-bugs.md | head -200; echo; grep -c '^## Entry' .confirmed-bugs.md
+running cd /mnt/run/likelihood/run/tigerbeetle/.specular-output/ && sed -n '1,120p' .confirmed-bugs.md
+Baselines are saved, and neither output file exists yet. The record has 61 entries, and I'll read all of it in order.
+running sed -n '120,440p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '440,750p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '750,1107p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '1107,1403p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '1403,1740p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '1740,2098p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '2098,2432p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '2432,2745p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '2745,3071p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '3071,3372p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '3372,3720p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '3720,3973p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+I'm still reading the confirmation record: 25 of 61 entries done, no files written yet. Ratings start once I've read all of it.
+running sed -n '3973,4334p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '4334,4627p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '4627,4944p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '4944,5402p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '5402,5737p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '5737,6074p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '6074,6389p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '6389,6842p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '6425,6545p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '6545,6842p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '6842,7177p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '7177,7474p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+Reading is nearly done: entries 1–52 are covered and I've noted each one's impact, triggers and evidence limits. The last nine come next, then the ratings.
+running sed -n '7474,7769p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '7769,8056p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '8056,8289p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '8289,8540p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running sed -n '8537,8721p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+running cd /mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli && grep -rIl -e 'bug-severity' -e 'summary-findings' . | grep -v '\.pyc' | head -40
+running cd /mnt/run/likelihood/run/tigerbeetle/.specular-output && grep -n -i -e 'one host' -e 'one machine' -e 'single host' -e 'run-wide' -e 'whole run' -e 'every...
+running python3 - <<'EOF' import re t=open('.confirmed-bugs.md',encoding='utf-8').read() parts=re.split(r'(?m)^## Entry (\d+): (.*)$',t) rows=[] for i in range(1,len...
+All 61 statuses and IDs match the record's own result table. Next, the parser code for the two output files.
+running cd /mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli/_runtime/src/specular && grep -n -i -e 'bug-severity' -e 'summary-findings' -e 'likelih...
+running wc -l finding_reports.py confirmlib.py phaselib.py summary_view.py && grep -n '^def \|^class \|^_[A-Z_]* = \|^[A-Z_]* = ' finding_reports.py | head -120
+running cat /mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli/_runtime/src/specular/finding_reports.py
+running sed -n '3430,3560p' /mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli/_runtime/src/specular/phaselib.py
+running sed -n '1285,1470p' /mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli/_runtime/src/specular/resource_summary.py
+I can run Specular's real validators on both files. One more look: how the summary view consumes the titles, caveats, reasoning and conditions, so nothing I write renders badly.
+running sed -n '60,300p' /mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli/_runtime/src/specular/summary_view.py
+running sed -n '300,420p;600,800p' /mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli/_runtime/src/specular/summary_view.py; grep -n -A12 '_LINK_MARK...
+editing /mnt/run/likelihood/run/tigerbeetle/.specular-output/.bug-severity.md
+I'll check the written severity file against the guide and against Specular's own validator before I start the second report.
+reading /users/user/.claude/skills/bug-classification/guide.md
+running cd /tmp/bugclass-check && ls -la /tmp/bugclass-check /mnt/run/likelihood/run/tigerbeetle/.specular-output/ && echo '--- baselines' && cat stat.before sha.bef...
+running cd /tmp/bugclass-check && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli/_runtime/src /mnt/run/likel...
+Specular's validator accepts the file, and both confirmation files still match their baselines. That validator doesn't check word limits or wording, so I'll run a stricter check for those.
+running mkdir -p /tmp/bugclass-check && cat > /tmp/bugclass-check/check_severity.py <<'EOF' import re, sys from collections import Counter from pathlib import Path W...
+Structure, counts and word limits all pass. Those checks can't tell me whether the wording is true, so I'll compare each row's claims with the record, starting with how the entries are laid out.
+running cd /mnt/run/likelihood/run/tigerbeetle/.specular-output && grep -n '^## Entry' .confirmed-bugs.md | head -70 && echo '--- section headings by frequency' && g...
+running sed -n '1,60p' .confirmed-bugs.md | cut -c1-900
+Every reproduced entry has `Impact` and `Trigger scenario` sections. I'll print those next to my rows and compare them claim by claim.
+running cat > /tmp/bugclass-check/sections.py <<'EOF' import re, sys from pathlib import Path W = Path('/mnt/run/likelihood/run/tigerbeetle/.specular-output') conf =...
+running python3 -I /tmp/bugclass-check/sections.py show 1-9
+running python3 -I /tmp/bugclass-check/sections.py show 10-18
+Rows 1 to 18 agree with the record. Next batch.
+running python3 -I /tmp/bugclass-check/sections.py show 19-29
+running python3 -I /tmp/bugclass-check/sections.py show 30-39
+Rows 19 to 39 agree with the record as well. One rating needs a second look: CR-D-31 (entry 32) is a close call between High and Critical. I'll finish the comparison, then read that entry in full.
+running python3 -I /tmp/bugclass-check/sections.py show 40-40; python3 -I /tmp/bugclass-check/sections.py show 44-45; python3 -I /tmp/bugclass-check/sections.py show...
+running python3 -I /tmp/bugclass-check/sections.py show 55-57; python3 -I /tmp/bugclass-check/sections.py show 59-59; python3 -I /tmp/bugclass-check/sections.py show...
+running sed -n '4790,4943p' /mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md
+The remaining rows match too, apart from a few phrases I need to check against the full entries. I'll also confirm the stated reason for each dropped or false-positive row.
+running cat > /tmp/bugclass-check/grepentry.py <<'EOF' import re, sys from pathlib import Path conf = Path('/mnt/run/likelihood/run/tigerbeetle/.specular-output/.con...
+running cat > /tmp/bugclass-check/decisions.py <<'EOF' import re from pathlib import Path W = Path('/mnt/run/likelihood/run/tigerbeetle/.specular-output') conf = (W/...
+running cat > /tmp/bugclass-check/fix_rows.py <<'EOF' from pathlib import Path p = Path('/mnt/run/likelihood/run/tigerbeetle/.specular-output/.bug-severity.md') t =...
+running cd /tmp/bugclass-check && W=/mnt/run/likelihood/run/tigerbeetle/.specular-output && sha256sum $W/.bug-severity.md | tee severity.validated.sha && stat -c '%n...
+running cat > /tmp/bugclass-check/limits.py <<'EOF' import re, sys from pathlib import Path conf = Path('/mnt/run/likelihood/run/tigerbeetle/.specular-output/.confir...
+running python3 -I /tmp/bugclass-check/limits.py 7-13
+Caveats for MC-1 to MC-13 hold up. Next, the rest of the MC entries and the first CR entries.
+running python3 -I /tmp/bugclass-check/limits.py 14-19; echo; echo '######## entry 6, how link failures were produced'; python3 -I /tmp/bugclass-check/sections.py sh...
+running python3 -I /tmp/bugclass-check/limits.py 20-31
+Caveats through CR-D-30 are supported, except one claim about CR-D-27 that I still need to look up. Now the last group.
+running echo '######## entry 28: size of the original cluster'; python3 -I /tmp/bugclass-check/grepentry.py 28 'original cluster|single replica|one replica|source cl...
+running python3 -I /tmp/bugclass-check/limits.py 44-61
+running echo '######## entry 39: five replicas, three running'; python3 -I /tmp/bugclass-check/grepentry.py 39 '3 of 5|five|three running|5 replicas|not test|never m...
+running F=/mnt/run/likelihood/run/tigerbeetle/.specular-output/.confirmed-bugs.md; echo '--- text between the result table and the first entry'; sed -n '62,79p' $F;...
+The record states no limit for the run as a whole, so the guide's fixed sentence applies there. One last lookup before I write the fragment: how the crashes in MC-5 were timed.
+running echo '######## entry 5: how the crash was timed'; python3 -I /tmp/bugclass-check/grepentry.py 5 'kill|timing|timed|arrival|ptrace|strace|stops? the|aimed|doe...
+editing /mnt/run/likelihood/run/tigerbeetle/.specular-output/.summary-findings.md
+running cat > /tmp/bugclass-check/check_summary.py <<'EOF' import re, sys from pathlib import Path W = Path('/mnt/run/likelihood/run/tigerbeetle/.specular-output') f...
+editing /mnt/run/likelihood/run/tigerbeetle/.specular-output/.summary-findings.md
+running P=/mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli/_runtime/src/specular; grep -nE '^(def|class) ' $P/summary_view.py | head -60; echo '---...
+`load` takes a reader function and `render` returns lines. I'll read both to be sure neither writes anything, then preview the result.
+running P=/mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli/_runtime/src/specular/summary_view.py; sed -n '140,240p' $P; echo ...; sed -n '329,436p'...
+Neither function writes files, so I can preview the summary in memory and rerun both checks.
+running python3 -I /tmp/bugclass-check/check_summary.py; cd /tmp/bugclass-check && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/mnt/run/likelihood/venv/lib/python3.10/site-...
+running P=/mnt/run/likelihood/venv/lib/python3.10/site-packages/specular_cli/_runtime/src/specular; grep -nE 'caveat' $P/*.py | grep -v '^.*summary_view.py:\(7[0-9][...
+running W=/mnt/run/likelihood/run/tigerbeetle/.specular-output; sed -i -E 's/Caveat: ([a-z])/Caveat: \U\1/' $W/.summary-findings.md && echo "caveats starting with a...
+Both Phase 4 reports for tigerbeetle are written. They pass Specular's own validators and my stricter checks on IDs, statuses, word limits and banned content. Neither confirmation file changed, and `.bug-severity.md` was validated before I started the findings summary.
+
+**Severity report:** all 61 entries are covered: 48 reproduced bugs, 1 environment-limited finding (CR-D-52) and 12 entries with no severity.
+
+| Severity | Count | Medium likelihood | Low likelihood |
+|---|---|---|---|
+| Critical | 20 (including CR-D-52, which gets no likelihood) | 10 | 9 |
+| High | 21 | 12 | 9 |
+| Medium | 7 | 4 | 3 |
+| Low | 1 | 0 | 1 |
+
+No bug is rated High likelihood. Each one needs something beyond normal use, such as a particular fault, an experimental option or an unusual setup.
+
+**Findings summary:** it lists the 49 reproduced or environment-limited entries, each with a caveat taken from the record. The record states no limits for the run as a whole, so that section says so.
+
+**Closest calls, if you want to review any:**
+- **CR-D-31 (oversized binary file):** Critical, because rolling the file out to every machine stops the whole cluster until an operator steps in. High is defensible, since restoring the binary fixes it and no data is lost. I first had it as High and changed it in the final check, on severity grounds only.
+- **MC-14, MC-15, MC-16 and CR-D-54:** Critical, because the whole cluster stops serving while enough healthy replicas are running, though no data is lost. For MC-14, only outages of about three minutes were measured; longer ones were inferred.
+- **Crashes of a single replica:** mostly High, even where a one-replica cluster loses all service, because the harm is one process that can be brought back.
+
+Files are in /mnt/run/likelihood/run/tigerbeetle/.specular-output:
+- .bug-severity.md
+- .summary-findings.md

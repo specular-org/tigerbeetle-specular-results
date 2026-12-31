@@ -1,0 +1,99 @@
+commit: aea893f0298328321d57015d84717082358c2d2d
+zig: 0.16.0   host: Linux x86_64   seeds: 1..96   logs: /mnt/run/specular-home/runs/tigerbeetle-opus56/tigerbeetle/.specular-output/confirmation/CR-D-11/repro-run/*/logs
+changed files, affected tree:
+  src/testing/storage.zig  | 103 +++++++++
+  src/vsr/replica_test.zig | 552 +++++++++++++++++++++++++++++++++++++++++++++++
+  2 files changed, 655 insertions(+)
+changed files, fixed tree:
+  src/testing/storage.zig  | 103 +++++++++
+  src/vsr/replica.zig      |  49 +++++
+  src/vsr/replica_test.zig | 552 +++++++++++++++++++++++++++++++++++++++++++++++
+  3 files changed, 704 insertions(+)
+built after 40s
+ran after 164s
+
+================ affected tree: timeline of one seed ================
+--- 1. macOS: C loses power after A counted its acknowledgement
+C acknowledged ops 48..51: unflushed_blocks=13 synchronous_writes_queued=0
+A counted it: commit_max=48, while C still has unflushed_blocks=13
+C loses power: 13 of 13 unflushed blocks lost
+A: commit_max=51. B: checkpoint=19, executed up to op 35, 4 of the ops it needs to rebuild checkpoint 39 are overwritten
+B restarts and reaches checkpoint 39 (state sync from A, blocks still to be fetched)
+A is lost for good (replies so far: 51)
+C's power returns
+  block address=33 checksum=238ffebee9f8d24fdf03337d042eaefe is on neither B nor C
+  block address=19 checksum=c24e77210ca43929e1db426a140e2f9d is on neither B nor C
+  block address=32 checksum=fd1d4a5bc9092bf831a682d5aa3dc548 is on neither B nor C
+  block address=18 checksum=1b4612c6d3cecd21d5133a50f8adea34 is on neither B nor C
+  B: status=normal view=2 checkpoint=59 commit=67/67 head=71 tables_synced=false blocks_wanted=2 get_blocks_sent=1980
+  C: status=normal view=2 checkpoint=59 commit=67/67 head=71 tables_synced=false blocks_wanted=2 get_blocks_sent=2048
+replies=67/120, the last 300s without any (simulated)
+in the last 60s of that: get_blocks sent by B=373 C=373, clients with an unanswered request=7/7
+A's machine is replaced and runs `recover`: A is reformatting, replies=67/120
+--- 2. control, Linux and Windows: same faults, writes are synchronous
+C acknowledged ops 48..51: unflushed_blocks=0 synchronous_writes_queued=0
+A counted it: commit_max=48, while C still has unflushed_blocks=0
+C loses power: 0 of 0 unflushed blocks lost
+A: commit_max=51. B: checkpoint=19, executed up to op 35, 4 of the ops it needs to rebuild checkpoint 39 are overwritten
+B restarts and reaches checkpoint 39 (state sync from A, blocks still to be fetched)
+A is lost for good (replies so far: 51)
+C's power returns
+  B: status=normal view=2 checkpoint=99 commit=120/120 head=120 tables_synced=true blocks_wanted=0 get_blocks_sent=62
+  C: status=normal view=2 checkpoint=99 commit=119/119 head=120 tables_synced=true blocks_wanted=0 get_blocks_sent=180
+replies=120/120, the last 0s without any (simulated)
+A's machine is replaced and runs `recover`: A is up, replies=120/120
+--- 3. control: same loss one tick before C would acknowledge
+C has not acknowledged past op 47 yet: unflushed_blocks=12
+C loses power: 12 of 12 unflushed blocks lost
+A: commit_max=47. B: checkpoint=19, executed up to op 35, 0 of the ops it needs to rebuild checkpoint 39 are overwritten
+B restarts and reaches checkpoint 39 (rebuilt from its own log)
+A is lost for good (replies so far: 47)
+C's power returns
+  B: status=normal view=2 checkpoint=99 commit=120/120 head=120 tables_synced=true blocks_wanted=0 get_blocks_sent=0
+  C: status=normal view=2 checkpoint=99 commit=118/118 head=120 tables_synced=true blocks_wanted=0 get_blocks_sent=150
+replies=120/120, the last 0s without any (simulated)
+STALLED: macos=true synchronous=false lost_before_ack=false
+
+================ prototype fix: the same seed ================
+--- 1. macOS: C loses power after A counted its acknowledgement
+C acknowledged ops 48..51: unflushed_blocks=0 synchronous_writes_queued=0
+A counted it: commit_max=48, while C still has unflushed_blocks=0
+C loses power: 0 of 0 unflushed blocks lost
+A: commit_max=51. B: checkpoint=19, executed up to op 35, 4 of the ops it needs to rebuild checkpoint 39 are overwritten
+B restarts and reaches checkpoint 39 (state sync from A, blocks still to be fetched)
+A is lost for good (replies so far: 51)
+C's power returns
+  B: status=normal view=2 checkpoint=99 commit=120/120 head=120 tables_synced=true blocks_wanted=0 get_blocks_sent=62
+  C: status=normal view=2 checkpoint=99 commit=119/119 head=120 tables_synced=true blocks_wanted=0 get_blocks_sent=172
+replies=120/120, the last 0s without any (simulated)
+A's machine is replaced and runs `recover`: A is up, replies=120/120
+
+================ prototype fix: seeds 1..96 ================
+case                        trials errors stalled blocks lost on neither B nor C B log overwritten
+level_0_public_api              96      0       0           0                  0                96
+level_1_controlled_timing       96      0       0           0                  0                96
+level_2_unflushed_lost          96      0       0           0                  0                96
+level_2_last_write_lost         96      0       0           0                  0                96
+level_2_lost_after_counted      96      0       0           0                  0                96
+control_lost_before_ack         96      0       0          94                  0                 0
+control_a_survives              96      0       0           0                  0                96
+unflushed blocks when C acknowledged, min/median/max: 0/0/0
+trials with a synchronous write queued ahead of the acknowledgement: 0
+level 2 trials where 'stalled' and 'a block is on neither B nor C' disagree: 0
+
+================ affected tree: seeds 1..96 ================
+case                        trials errors stalled blocks lost on neither B nor C B log overwritten
+level_0_public_api              96      0       0           0                  0                96
+level_1_controlled_timing       96      0       0           0                  0                96
+level_2_unflushed_lost          96      0      94          96                 94                96
+level_2_last_write_lost         96      0      39          96                 39                96
+level_2_lost_after_counted      96      0      94          96                 94                96
+control_lost_before_ack         96      0       0          94                  0                 0
+control_a_survives              96      0       0          96                  0                96
+unflushed blocks when C acknowledged, min/median/max: 1/11/22
+trials with a synchronous write queued ahead of the acknowledgement: 0
+level 2 trials where 'stalled' and 'a block is on neither B nor C' disagree: 0
+replies in stalled trials: 67/120 x227
+simulated ms from the acknowledgement to C's next synchronous write, min/median/max: 70/150/660
+
+BUG REPRODUCED (level 2, state injection)

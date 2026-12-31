@@ -1,0 +1,66 @@
+{
+  "id": "CR-D-44",
+  "title": "A healthy replica stops when a larger cluster with the same cluster ID sends it a prepare",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "Header.peer_type() is unknown for prepares, so the message bus skips its replica index check for them. Replica.on_message then asserts message.header.replica < self.node_count, and the assertion stops the process.",
+  "trigger": "Two clusters have the same cluster ID. A replica address in the larger cluster's list belongs to a member of the smaller cluster, and the larger cluster's primary has an index that the smaller cluster does not have. A prepare is the first message on a new connection.",
+  "consequence": "The receiving replica exits with SIGABRT. A single-replica cluster is then unavailable, and it stops again after every restart while the other cluster keeps writing. Its data was intact.",
+  "sites": [
+    "src/message_bus.zig:recv_update_peer",
+    "src/vsr/message_header.zig:peer_type",
+    "src/vsr/replica.zig:on_message"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Both clusters use the same cluster ID. The documentation requires unique IDs and reserves ID 0 for testing; its examples all use 0. With different IDs the message is dropped.",
+    "One address in the larger cluster's --addresses list reaches a member of the smaller cluster.",
+    "The smaller cluster has fewer than six members, because a replica index is at most 5.",
+    "Only the replica index in prepares is confirmed. No real sender was found for client 0 in a request, an out-of-range pong_client index or a bad release list.",
+    "A foreign prepare whose replica index exists in the receiving cluster can stop it at another assertion (replica.zig jump_to_newer_op_in_normal_status); an index check does not cover that."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        pub fn on_messages(self: *Replica, buffer: *MessageBuffer) void {",
+      "end": "            assert(message.header.replica < self.node_count);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/message_header.zig",
+      "start": "    pub fn peer_type(self: *const Header) vsr.Peer {",
+      "end": "            .request => |request| .{ .client_likely = request.client },"
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn recv_update_peer(bus: *MessageBus, connection: *Connection, peer: vsr.Peer) bool {",
+      "end": "        fn recv_buffer_consume(bus: *MessageBus, connection: *Connection) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn tick_connect(bus: *MessageBus) void {",
+      "end": "        fn tick_accept(bus: *MessageBus) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_message_to_other_replicas_and_standbys(self: *Replica, message: *Message) void {",
+      "end": "        fn send_message_to_other_replicas_base(self: *Replica, message: *Message) void {"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-44/investigation.md",
+    "repro/test_bugCR-D-44_foreign_prepare_stops_replica.py",
+    "confirmation/CR-D-44/evidence/foreign-prepare-run.log",
+    "confirmation/CR-D-44/evidence/foreign-prepare-result.json",
+    "confirmation/CR-D-44/evidence/foreign-prepare-fix.patch",
+    "confirmation/CR-D-44/evidence/foreign-prepare-fix-checks.log",
+    "confirmation/CR-D-44/tools/header_audit.py",
+    "confirmation/CR-D-44/evidence/header-audit-run.log",
+    "confirmation/CR-D-44/evidence/release_scan.txt"
+  ]
+}

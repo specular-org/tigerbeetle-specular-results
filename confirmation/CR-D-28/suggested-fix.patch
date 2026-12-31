@@ -1,0 +1,14 @@
+diff --git a/src/aof.zig b/src/aof.zig
+index f65639dad..df65c5984 100644
+--- a/src/aof.zig
++++ b/src/aof.zig
+@@ -770,6 +770,9 @@ pub fn AOFType(comptime IO: type) type {
+                 try output_aof.write(
+                     message,
+                 );
++                // `unflushed` bounds how far a replica's AOF can run ahead of the WAL backing it.
++                // Here there is no WAL, and no checkpoint that would reset the counter.
++                output_aof.sync();
+ 
+                 current_parent = entry.checksum;
+                 _ = entries_by_parent.remove(entry.parent);

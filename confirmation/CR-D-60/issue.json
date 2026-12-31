@@ -1,0 +1,91 @@
+{
+  "id": "CR-D-60",
+  "title": "Simulator aborts instead of reporting a stuck cluster when no remaining replica knows the header of a lost log entry",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "core_missing_prepare assumes that the header of an uncommitted op can only be unknown if a replica was reformatted. A torn or corrupt prepare has the same effect: on restart the journal drops the header and marks the slot faulty, so the replica neither presents nor nacks the op.",
+  "trigger": "Three replicas. One is partitioned and never receives op X. The second cannot read op X after a restart (corrupt sector or torn write). The third, which holds the only other copy, stays down or restarts in recovering_head. No replica was reformatted.",
+  "consequence": "The simulator panics with 'reached unreachable code' (SIGABRT, exit 134) instead of logging 'no liveness, op=X is not available in core' and passing. Only test infrastructure is affected.",
+  "sites": [
+    "src/vopr.zig:Simulator.core_missing_prepare"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The simulator is built in Debug or ReleaseSafe, so unreachable always panics.",
+    "With its default options the simulator can crash replicas, tear pending writes, corrupt sectors and partition replicas in the same run.",
+    "tick_crash_down lets a replica see its torn writes only while a view-change quorum of other replicas is up. One simultaneous power loss of all replicas is therefore not enough.",
+    "Liveness mode does not crash or restart replicas, so a state that is reached before it is permanent (corrupt sector, last replica stays down). This variant aborts at the default limits.",
+    "In the request phase a later random crash resolves the torn-write variant. It aborted only with a shorter --ticks-max-requests (0 of 9 at the default limits).",
+    "Reproduced by choosing the ticks of the simulator's own random events. Not observed in 609 finished runs of the unmodified simulator."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vopr.zig",
+      "start": "        const core = if (requests_done and upgrades_done)",
+      "end": "                fatal(.liveness, \"no state convergence: {s}\", .{reason});"
+    },
+    {
+      "root": "source",
+      "path": "src/vopr.zig",
+      "start": "    pub fn cluster_recoverable(simulator: *Simulator, gpa: std.mem.Allocator) !bool {",
+      "end": "                    return op;"
+    },
+    {
+      "root": "source",
+      "path": "src/vopr.zig",
+      "start": "    fn tick_crash_up(simulator: *Simulator, replica: *Cluster.Replica) void {",
+      "end": "    fn replica_upgrade(simulator: *Simulator, replica_index: u8) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "                .vsr => {",
+      "end": "                .cut_torn => {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "const recovery_cases = table: {",
+      "end": "        Case.init(\"@C\", .vsr, .vsr, .{ _1, _0, _0, __, __, a0, __, __, __, __, __ }),"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            // Collect nack and presence bits for the headers, so that the new primary can run CTRL",
+      "end": "                    nacks.set(i);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            // This is an abbreviated version of Protocol-Aware Recovery's CTRL protocol.",
+      "end": "                    return .complete_invalid;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "pub fn quorums(replica_count: u8) struct {",
+      "end": "        .upgrade = quorum_upgrade,"
+    },
+    {
+      "root": "source",
+      "path": "src/testing/storage.zig",
+      "start": "//! - wal_headers, wal_prepares:",
+      "end": "//!   - When a replica crashes, it may fault the WAL outside of ClusterFaultAtlas."
+    },
+    {
+      "root": "source",
+      "path": "src/testing/storage.zig",
+      "start": "    /// Corrupt the target sectors of any in-progress writes.",
+      "end": "        storage.durable = .{};"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-60/investigation.md",
+    "confirmation/CR-D-60/logs/batches.log",
+    "repro/test_bugCR-D-60_lost_op_aborts_diagnosis.py",
+    "repro/test_bugCR-D-60_schedule.zig",
+    "repro/test_bugCR-D-60_lost_op_aborts_diagnosis.log"
+  ]
+}

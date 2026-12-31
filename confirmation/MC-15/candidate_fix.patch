@@ -1,0 +1,67 @@
+diff --git a/src/vsr/replica.zig b/src/vsr/replica.zig
+index 93b60b8cb..dd5f9e36c 100644
+--- a/src/vsr/replica.zig
++++ b/src/vsr/replica.zig
+@@ -2289,11 +2289,14 @@ pub fn ReplicaType(
+             // Wait until we have a quorum of prepare_ok messages (including ourself).
+             const threshold = self.quorum_replication;
+ 
+-            if (!prepare.ok_from_all_replicas.is_set(message.header.replica)) {
++            // Once the head of the pipeline has its quorum, only executing it is progress.
++            // See execute_op().
++            const head = self.pipeline.queue.prepare_queue.head_ptr().?;
++            if (!prepare.ok_from_all_replicas.is_set(message.header.replica) and
++                !head.ok_quorum_received)
++            {
+                 self.primary_abdicating = false;
+-                if (!prepare.ok_quorum_received) {
+-                    self.primary_abdicate_timeout.reset();
+-                }
++                self.primary_abdicate_timeout.reset();
+             }
+ 
+             assert(message.header.commit_min >= message.header.op -| constants.journal_slot_count);
+@@ -2325,7 +2328,7 @@ pub fn ReplicaType(
+ 
+             assert(self.prepare_timeout.ticking);
+             assert(self.primary_abdicate_timeout.ticking);
+-            assert(!self.primary_abdicating);
++            maybe(self.primary_abdicating);
+             if (self.primary_pipeline_pending()) |prepare_pending| {
+                 assert(prepare != prepare_pending);
+                 if (prepare.message.header.op < prepare_pending.message.header.op) {
+@@ -2333,7 +2336,6 @@ pub fn ReplicaType(
+                 }
+             } else {
+                 self.prepare_timeout.stop();
+-                self.primary_abdicate_timeout.stop();
+             }
+ 
+             self.commit_pipeline();
+@@ -5512,6 +5514,13 @@ pub fn ReplicaType(
+                 assert(pipeline_prepare.message.header.op == self.commit_min + 1);
+                 assert(pipeline_prepare.message.header.op == self.commit_max + 1);
+                 assert(pipeline_prepare.ok_quorum_received);
++
++                self.primary_abdicating = false;
++                if (self.pipeline.queue.prepare_queue.empty()) {
++                    self.primary_abdicate_timeout.stop();
++                } else {
++                    self.primary_abdicate_timeout.reset();
++                }
+             }
+ 
+             self.commit_min += 1;
+@@ -7486,7 +7495,11 @@ pub fn ReplicaType(
+                 assert(!self.prepare_timeout.ticking);
+                 self.prepare_timeout.start();
+                 maybe(!self.primary_abdicate_timeout.ticking);
+-                self.primary_abdicate_timeout.start();
++                if (self.pipeline.queue.prepare_queue.empty()) {
++                    self.primary_abdicate_timeout.start();
++                } else {
++                    assert(self.primary_abdicate_timeout.ticking);
++                }
+             }
+ 
+             if (!self.aof_recovery) {

@@ -1,0 +1,38 @@
+{
+  "id": "CR-D-31",
+  "title": "A running replica aborts when the file at its binary path is 64 MiB or larger, instead of rejecting it",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "binary_read asserts that the read buffer is not full, but binary_read_callback calls it again after any non-empty read, so a file that fills the buffer fails the assertion before its contents are validated.",
+  "trigger": "The file at the path of the replica's binary is an executable file at least as large as the read buffer: 64 MiB for a production build on Linux, 128 MiB for a debug build. It is read at startup and, on Linux, whenever the file changes while the replica runs.",
+  "consequence": "The replica process ends with SIGABRT and its clients are no longer served. A smaller invalid file is logged and ignored. Data is not lost.",
+  "sites": [
+    "src/multiversion.zig:binary_read",
+    "src/multiversion.zig:binary_read_callback"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The replica runs a release other than 0.0.1, without --aof-recovery and without --addresses=0. For the check while running also Linux and no --development.",
+    "The file is executable by its owner. No caller checks its size before it is read.",
+    "Assertions are enabled in production (ReleaseSafe) builds.",
+    "Official production builds are at most 20.25 MiB and the official debug build of 0.18.2 is 60.16 MiB, so they do not reach the limit of 64 MiB. Official debug builds of 0.16.8 to 0.16.32 do."
+  ],
+  "dependencies": [
+    {"root": "source", "path": "src/multiversion.zig", "start": "        const multiversion_binary_size_max_by_format = switch (exe_path_format) {", "end": "        errdefer allocator.free(source_buffer);"},
+    {"root": "source", "path": "src/multiversion.zig", "start": "    fn on_timeout(self: *MultiversionOS) void {", "end": "    fn target_update(self: *MultiversionOS, source_buffer: []align(8) u8) !void {"},
+    {"root": "source", "path": "src/constants.zig", "start": "pub fn multiversion_binary_platform_size_max(options: struct { macos: bool, debug: bool }) u64 {", "end": "pub const multiversion_poll_interval = config.process.multiversion_poll_interval;"},
+    {"root": "source", "path": "src/config.zig", "start": "    multiversion_binary_platform_size_max: u64 = 64 * MiB,", "end": "    multiversion_poll_interval: stdx.Duration = .ms(1000),"},
+    {"root": "source", "path": "src/tigerbeetle/main.zig", "start": "        multiversion_os = try vsr.multiversion.MultiversionOS.init(", "end": "        break :blk multiversion_os.?.multiversion();"}
+  ],
+  "evidence": [
+    "confirmation/CR-D-31/investigation.md",
+    "confirmation/CR-D-31/candidate_fix.diff",
+    "confirmation/CR-D-31/logs/run_target.log",
+    "confirmation/CR-D-31/logs/run_official_0.18.2.log",
+    "confirmation/CR-D-31/logs/run_official_0.16.31.log",
+    "confirmation/CR-D-31/logs/run_debug_build.log",
+    "confirmation/CR-D-31/logs/run_candidate_fix.log",
+    "repro/test_bugCR-D-31_oversized_binary_aborts_replica.py"
+  ]
+}

@@ -1,0 +1,102 @@
+{
+  "id": "MC-11",
+  "title": "A client is told that its session was evicted although the session is alive, when a partition leaves it in contact with a replaced primary",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "A backup that enters a new view through a `view` message commits in the same handler, before its new log view is durable. send_reply_message_to_client (replica.zig:9021) then sends the reply with the old view of the prepare, so the client does not learn the view in which its `register` committed. A replaced primary of a view in between evicts a client whose session it does not know (replica.zig:6679) without checking commit_min >= session, as the ping path does (replica.zig:6072-6073). The client accepts the eviction, because its view is not older than the view that the client knows (client.zig:444).",
+  "trigger": "4, 5 or 6 replicas and lost messages only. The `register` is prepared in view V and committed in view V+2. The primary of V+1 never saw it and is cut off from the replicas, but not from the client. The client misses the reply of the current primary, gets the reply of the old primary of V, and sends its next request also to the primary of V+1.",
+  "consequence": "The client's request fails with ClientEvicted (the REPL process panics) although the session is alive and the current primary executes that very request. The client object stays unusable after the network has healed; the application must create a new client.",
+  "sites": [
+    "src/vsr/replica.zig:send_reply_message_to_client",
+    "src/vsr/replica.zig:ignore_request_message_duplicate",
+    "src/vsr/replica.zig:on_view",
+    "src/vsr/client.zig:on_eviction"
+  ],
+  "actions": [
+    "MCOnView",
+    "MCCommitStart",
+    "MCOnCommit",
+    "MCClientOnReply",
+    "MCClientSend",
+    "MCOnRequest",
+    "MCClientOnEviction"
+  ],
+  "invariants": [
+    "EvictionSound"
+  ],
+  "premises": [
+    "Message loss through symmetric and asymmetric partitions belongs to the fault model (src/testing/packet_simulator.zig, docs/internals/vsr.md).",
+    "The conclusion rests on runs of the unmodified server and the official clients, not on the model. It was seen with 4, 5 and 6 replicas on commit aea893f and with 5 replicas on the release 0.18.2.",
+    "One randomly chosen backup replies to clients, and clients send each request also to one random other replica (both since 0.16.58).",
+    "A replaced primary that is cut off from the other replicas stays in status normal and keeps answering clients.",
+    "Clusters with 3 replicas are not affected by this path. This is reasoning from the quorum sizes, not a test."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_view(self: *Replica, message: *Message.View) void {",
+      "end": "        fn on_get_view("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn execute_op_reply_to_client(self: *Replica, op: u64) bool {",
+      "end": "        fn execute_op(self: *Replica, prepare: *const Message.Prepare) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_ping_client(self: *Replica, message: *const Message.PingClient) bool {",
+      "end": "        fn on_request_repeat_reply("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_eviction_message_to_client(",
+      "end": "        fn send_header_to_client(self: *Replica, client: u128, header: Header) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn log_view_durable(self: *const Replica) u32 {",
+      "end": "        fn view_durable_update(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn transition_to_normal_from_view_change_status(self: *Replica, view_new: u32) void {",
+      "end": "        fn transition_to_view_change_status(self: *Replica, view_new_min: u32) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        fn on_eviction(self: *Client, eviction: *const Message.Eviction) void {",
+      "end": "        fn on_pong_client(self: *Client, pong: *const Message.PongClient) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        fn send_request_with_hedging(self: *Client, message: *Message.Request) void {",
+      "end": "        fn send_request_for_the_first_time(self: *Client, message: *Message.Request) void {"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_stale_primary_eviction.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-11/investigation.md",
+    "repro/test_bugMC-11_live_session_evicted.py",
+    "confirmation/MC-11/logs/L0_fixed_n5_python_release_0.18.2/output.txt",
+    "confirmation/MC-11/logs/L0_fixed_n5_python_release_0.18.2/trial_06/network.log",
+    "confirmation/MC-11/logs/L0_fixed_n5_python_release_0.18.2/trial_06/result.json",
+    "confirmation/MC-11/logs/L0_fixed_n6_python_release_0.18.2/output.txt",
+    "confirmation/MC-11/logs/L0_fixed_n6_repl/output.txt",
+    "confirmation/MC-11/logs/L0_fixed_n6_python/output.txt",
+    "confirmation/MC-11/logs/L0_fixed_n5_python/output.txt",
+    "confirmation/MC-11/logs/L1_observed_n4_python/output.txt",
+    "confirmation/MC-11/logs/control_observed_n4_repl/output.txt",
+    "spec/output/MC_hunt_stale_primary_eviction.bfs1.out"
+  ]
+}

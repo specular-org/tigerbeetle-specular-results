@@ -1,0 +1,43 @@
+{
+  "id": "CR-D-55",
+  "title": "Windows: a replica panics when it reads a bad sector in its data file, instead of repairing the sector from another replica",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "do_file_io in the Windows IO backend has no case for device read errors such as ERROR_CRC (23). They become error.Unexpected, and Storage.on_read panics on that. Only error.InputOutput starts the bad-sector repair path, and Windows reads never return it.",
+  "trigger": "A tigerbeetle.exe replica reads a data-file sector that the device cannot read: at startup, while committing a request, or during background scrubbing.",
+  "consequence": "The replica process exits with 'panic: impossible read'. The sector is never rewritten, so the replica exits again each time it reads it, at every start if startup or log replay needs the sector. With one other replica of three down, the cluster stops answering requests.",
+  "sites": [
+    "src/stdx/io/windows.zig:do_file_io",
+    "src/storage.zig:on_read"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Windows reports an unreadable sector to ReadFile or GetOverlappedResult as ERROR_CRC (23) or another code that do_file_io does not list.",
+    "No code between do_file_io and Storage.on_read converts error.Unexpected, and nothing above Storage.on_read recovers from the panic.",
+    "Reproduced with the unmodified Windows binary under Wine 12.0-rc3 on a filesystem that fails reads of one sector; not run on real Windows or on a failing disk.",
+    "Upstream releases Windows binaries but supports only Linux in production."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/stdx/io/windows.zig",
+      "start": "    fn do_file_io(ctx: Completion.Context, op: anytype, comptime overlapped_fn: anytype) !usize {",
+      "end": "                    return do_file_io(ctx, op, os.windows.kernel32.ReadFile);"
+    },
+    {
+      "root": "source",
+      "path": "src/storage.zig",
+      "start": "        fn on_read(self: *Storage, completion: *IO.Completion, result: IO.ReadError!usize) void {",
+      "end": "        pub fn write_sectors("
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-55/investigation.md",
+    "confirmation/CR-D-55/suggested-fix.patch",
+    "confirmation/CR-D-55/logs/run-final-second-dataset.log",
+    "confirmation/CR-D-55/logs/ovlprobe.log",
+    "repro/test_bugCR-D-55_windows_bad_sector.py",
+    "repro/test_bugCR-D-55_windows_bad_sector.log"
+  ]
+}

@@ -1,0 +1,120 @@
+{
+  "id": "CR-D-36",
+  "title": "Clients that fill every connection slot lock out a returning replica until their next 30 s ping and can keep the cluster unavailable",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "reclaim_connection in src/message_bus.zig skips connections in the client_likely state (else => {}), although its comment promises to drop any client. A client that has sent a request but not a ping_client is client_likely. The ping sent in Client.register() is always dropped because no connection exists yet, and clients that are dropped once reconnect without a ping.",
+  "trigger": "Default three-replica cluster with at least 34 clients that were started at about the same time. A replica is down or not started yet, clients take all slots of a higher-numbered replica, and the missing lower-numbered replica then comes back.",
+  "consequence": "The higher-numbered replica does not accept the returning replica until the clients' next periodic ping, at most about 30 s later (10 to 25 s measured). If the returning replica is needed for a quorum, no request completes during that time. Otherwise the cluster runs without its redundancy.",
+  "sites": [
+    "src/message_bus.zig:reclaim_connection",
+    "src/message_bus.zig:tick_accept",
+    "src/vsr/client.zig:register"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Clients send ping_client every 30 s and at no other time once connected.",
+    "Replica i opens the only connection to every replica j > i, so an inbound connection that is not accepted cannot be replaced by an outbound one.",
+    "The default configuration gives a replica in a three-replica cluster 35 connection slots. The documented limit is 64 client sessions.",
+    "The clients that hold the slots were started within a short time of each other. With starts spread over 30 s the lockout lasted 0.9 to 3.9 s.",
+    "Reproduced with the unmodified server binary and the public C client library, without fault injection apart from stopping and starting processes."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "            const connections_max: u32 = switch (process_id) {",
+      "end": "            const send_queue_max = switch (process_id) {"
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn tick_connect(bus: *MessageBus) void {",
+      "end": "        /// Attempt to connect to a replica."
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        fn recv_update_peer(bus: *MessageBus, connection: *Connection, peer: vsr.Peer) bool {",
+      "end": "        fn recv_buffer_advance(bus: *MessageBus, connection: *Connection, bytes: u32) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/message_bus.zig",
+      "start": "        pub fn send_message_to_replica(bus: *MessageBus, replica: u8, message: *Message) void {",
+      "end": "        /// Try to send the message to the client with the given id."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "                .ping_timeout = .{",
+      "end": "                .prng = stdx.PRNG.from_seed(@as(u64, @truncate(options.id))),"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        /// Registers a session with the cluster for the client, if this has not yet been done.",
+      "end": "        /// Sends a request message with the operation and events payload to the replica."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/client.zig",
+      "start": "        fn on_ping_timeout(self: *Client) void {",
+      "end": "        // Possible reasons for a timeout:"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/message_header.zig",
+      "start": "    /// Returns whether the immediate sender is a replica or client (if this can be determined).",
+      "end": "            // The peer is certainly a replica:"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "pub const Peer = union(enum) {",
+      "end": "pub const Zone = enum {"
+    },
+    {
+      "root": "source",
+      "path": "src/constants.zig",
+      "start": "/// The maximum amount of time we allow a peer to remain in unknown status,",
+      "end": "pub const message_bus_unknown_time_to_live = stdx.Duration.seconds(45);"
+    },
+    {
+      "root": "source",
+      "path": "src/tigerbeetle/main.zig",
+      "start": "    const clients_limit = constants.pipeline_prepare_queue_max + args.pipeline_requests_limit;",
+      "end": "    var replica: Replica = undefined;"
+    },
+    {
+      "root": "source",
+      "path": "src/tigerbeetle/cli.zig",
+      "start": "const start_defaults_production = StartDefaults{",
+      "end": "const start_defaults_development = StartDefaults{"
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/context.zig",
+      "start": "            context.request_timer = context.client.time.monotonic();",
+      "end": "            context.thread = std.Thread.spawn("
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-36/investigation.md",
+    "repro/test_bugCR-D-36_replica_lockout.py",
+    "confirmation/CR-D-36/evidence/affected-server.txt",
+    "confirmation/CR-D-36/evidence/patched-server.txt",
+    "confirmation/CR-D-36/evidence/control-33-clients.txt",
+    "confirmation/CR-D-36/evidence/reclaims-per-trial.txt",
+    "confirmation/CR-D-36/evidence/timeline-returning-trial-0.txt",
+    "confirmation/CR-D-36/evidence/fuzz-summary.txt",
+    "confirmation/CR-D-36/evidence/build.sh",
+    "confirmation/CR-D-36/evidence/binaries.sha256",
+    "confirmation/CR-D-36/evidence/patches/recommended_oldest_client_likely.patch",
+    "confirmation/CR-D-36/evidence/patches/variant_client_ping_delivered.patch",
+    "confirmation/CR-D-36/evidence/patches/variant_first_client_likely.patch",
+    "confirmation/CR-D-36/evidence/earlier-batches/fixed-client.txt",
+    "confirmation/CR-D-36/evidence/earlier-batches/threshold.txt"
+  ]
+}

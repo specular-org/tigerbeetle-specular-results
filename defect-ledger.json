@@ -1,0 +1,849 @@
+{
+  "defects": [
+    {
+      "id": "D-1",
+      "location": [
+        "src/vsr/journal.zig:1292",
+        "src/vsr/journal.zig:1574",
+        "src/vsr/journal.zig:1690",
+        "src/vsr/journal.zig:2154",
+        "src/vsr/replica.zig:8878"
+      ],
+      "trigger": "A backup acknowledges op X, but its prepare write was lost or misdirected (one storage fault). It restarts and marks the slot faulty. Before X is repaired, any redundant-header write to the same 16-header sector happens (a recovery fix or a neighbour's append) and the backup restarts again. A view change then runs without the replica that still holds X.",
+      "wrong_behavior": "After the second restart the slot loads as clean, so the backup nacks X in its `join_view`. An op that was committed and acknowledged to the client is truncated and a different op is committed in its place.",
+      "evidence": "`src/vsr/journal.zig:1572-1575` invalidates the redundant header of a faulty slot, then `src/vsr/journal.zig:1292-1297` overwrites all redundant headers with the valid in-memory ones and `src/vsr/journal.zig:1690` asserts that both are equal, so the branch meant to write an invalid header (`src/vsr/journal.zig:2154-2159`) never runs. This breaks the rule stated at `src/vsr/journal.zig:1176-1195`. Regression from ed329c5c2 (0.16.25). Reproduced with N=3 on unmodified journal code: the fork is caught at `src/testing/cluster/state_checker.zig:234`; a control that keeps the invalid headers is safe. The simulator avoids this fault (`src/testing/storage.zig:572-579`). Files: `/mnt/run/tmp/ca/scratch_main/s1.log`, `s1_control.log`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 1",
+      "known": null
+    },
+    {
+      "id": "D-2",
+      "location": [
+        "src/vsr/journal.zig:1779",
+        "src/vsr/journal.zig:1455"
+      ],
+      "trigger": "Op N is queued. While its prepare write is in flight, another header of the same 16-header sector is written. A power loss then tears N on a replication quorum (2 of 3 replicas).",
+      "wrong_behavior": "Queueing N reset its in-memory redundant header to `reserved`, and the neighbour's write put that on disk. Recovery can no longer prove that N was torn, so N is not truncated and no view change completes, or the replicas open in `recovering_head`. N was never acknowledged.",
+      "evidence": "`src/vsr/journal.zig:1779-1780` resets the header; `src/vsr/journal.zig:1455` gives up when it finds a reserved one. Reproduced with N=3 in two write layouts; with the reset limited to never-used slots, one layout recovers alone and the other recovers together with PR #3901, which on its own fixes neither. From ed329c5c2 (0.16.25). Files: `/mnt/run/tmp/ca/work_i1/`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 1",
+      "known": null
+    },
+    {
+      "id": "D-3",
+      "location": [
+        "src/vsr/journal.zig:1391",
+        "src/vsr/journal.zig:1378",
+        "src/vsr/journal.zig:1381",
+        "src/vsr/journal.zig:1433"
+      ],
+      "trigger": "Power loss with several prepares in flight: op N is torn on a replication quorum and intact nowhere, while the later op N+1 reached the disk.",
+      "wrong_behavior": "N lies below the range searched for torn prepares, so it stays faulty and is neither nacked nor present. The new primary reports `complete_invalid` and no view ever starts, although N was never acknowledged.",
+      "evidence": "Range starts above the newest intact op (`src/vsr/journal.zig:1391-1403`), other slots are skipped (`src/vsr/journal.zig:1433-1435`); deadlock result at `src/vsr/replica.zig:11997-12005`. Reproduced with 2 or 3 of 3 and 3 or 6 of 6 replicas torn. Files: `/mnt/run/tmp/ca/work_i1/`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 1",
+      "known": "PR #3901 (open, not merged) fixes this layout but not D-2"
+    },
+    {
+      "id": "D-4",
+      "location": [
+        "src/vsr/journal.zig:2341",
+        "src/vsr/replica.zig:7085",
+        "src/vsr/replica.zig:6834",
+        "src/vsr/replica.zig:6907"
+      ],
+      "trigger": "After a view change an op is prepared again in the new view. A backup crashes between the prepare write and the redundant-header write (or restarts while the stale slot is still on disk), and the primary is lost before the backup receives a `view` message.",
+      "wrong_behavior": "Recovery case @O marks the slot faulty, so the head is uncertain and the backup opens in `recovering_head`, where it ignores `exit_view` and `join_view`. With 2 of 3 intact replicas running, no view change completes. No storage fault is needed.",
+      "evidence": "Case @O at `src/vsr/journal.zig:2341`; head check `src/vsr/replica.zig:7085`; ignored messages `src/vsr/replica.zig:6834-6840`, `src/vsr/replica.zig:6907-6913`; only exit is `on_view` (`src/vsr/replica.zig:2763`). Reproduced in three variants with controls. Files: `/mnt/run/tmp/ca/work_i2/m1_repro.patch`, `repro3.log`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 1",
+      "known": "#1376 (open) covers the non-voting `recovering_head`; #1787 reported this deadlock and is closed, but its fix (PR #1821) was removed by PR #2711"
+    },
+    {
+      "id": "D-5",
+      "location": [
+        "src/vsr/replica_reformat.zig:173",
+        "src/vsr/replica.zig:2701"
+      ],
+      "trigger": "N=5 or 6. A lagging would-be primary R forfeits view x, jumps several views ahead and sends its `join_view` for x+k to W, which is then partitioned. R's disk is lost. The other replicas start view x+1, and `tigerbeetle recover` gives the new R the view `client.view + 2`, which is below x+k. The new R acknowledges an op there; then W is reconnected and completes its quorum with the old `join_view`.",
+      "wrong_behavior": "View x+k starts without the op, which was committed and acknowledged to the client. The loss is silent if the only replica that knew of the commit is down; otherwise a replica panics at `src/vsr/replica.zig:9696`.",
+      "evidence": "The reasoning at `src/vsr/replica_reformat.zig:14-21` assumes that views advance by one, but a forfeiting primary jumps up to N-1 views (`src/vsr/replica.zig:2701-2725`) and a syncing replica skips one more (`src/vsr/replica.zig:10238-10247`). Reproduced for N=5 (also silently) and N=6; with `client.view + replica_count` the op survives. N=4 is reasoned only; N=3 cannot lose data. Files: `/mnt/run/tmp/ca/scratch_d6/d6_repro_tests.patch`, `B1_silent.log`, `B1_r5.log`, `B1_r6.log`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 2",
+      "known": null
+    },
+    {
+      "id": "D-6",
+      "location": [
+        "src/tigerbeetle/main.zig:643"
+      ],
+      "trigger": "The cluster was formatted with release A, upgraded to B, and has not passed its third checkpoint (op 2879 in production). An operator runs `tigerbeetle recover` with the current binary B.",
+      "wrong_behavior": "The new file's root checkpoint carries release B, so its checkpoint id differs from the rest of the cluster. The recovered replica panics on every start until the cluster has passed its third checkpoint.",
+      "evidence": "The release is part of the checkpoint id (`src/vsr/superblock.zig:384-388`, `src/vsr/superblock.zig:444-446`). Reproduced: panics at `src/vsr/replica.zig:7985` and `src/vsr/superblock.zig:1057`; recovering with release A works. The simulator always reformats with the first release (`src/testing/cluster.zig:864`). Files: `/mnt/run/tmp/ca/scratch_d6/rel_production.log`, `rel_late.log`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-7",
+      "location": [
+        "src/vsr/replica.zig:7174",
+        "src/vsr/replica.zig:10800"
+      ],
+      "trigger": "N=3. Replica B2 state-syncs to a checkpoint that only A0 has and still lacks a client's latest reply, yet acknowledges ops beyond that checkpoint. The WAL wraps, the view changes, and B1, which had prepared but not executed the request, syncs past it. A0 then fails for good.",
+      "wrong_behavior": "The checkpoint counts as durable although one of its parts is missing. The client's reply no longer exists on any replica, so the client retries forever.",
+      "evidence": "`op_prepare_ok_max` checks only tables (`src/vsr/replica.zig:10804`), not `sync_content_done` (`src/vsr/replica.zig:10776`), while `docs/internals/sync.md:16`, `docs/internals/sync.md:46-47` and `docs/internals/sync.md:151` include client replies. Reproduced in 25 of 25 seeds; 0 of 25 with the earlier gate. The gate was relaxed on purpose in d4d444099 (PR #3023) to fix a liveness bug, so restoring it is not a fix. Files: `/mnt/run/tmp/ca/work_d3/run/directed_p6_*.log`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 3",
+      "known": null
+    },
+    {
+      "id": "D-8",
+      "location": [
+        "src/vsr/replica.zig:7767"
+      ],
+      "trigger": "A replica has several faulty client-reply slots, and no reachable peer has the reply of the lowest one while that client is idle.",
+      "wrong_behavior": "Repair always asks for the lowest faulty slot, so the replies in all higher slots are never requested although peers have them. This keeps the window of D-7 open without limit.",
+      "evidence": "`faulty.first_set()` at `src/vsr/replica.zig:7767` is the only background request for replies; block repair rotates its queue \"to avoid starvation\" (`src/vsr/replica.zig:11346`). Reproduced in 25 of 25 seeds; 0 of 25 with a random slot. Files: `/mnt/run/tmp/ca/work_d3/`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 3",
+      "known": null
+    },
+    {
+      "id": "D-9",
+      "location": [
+        "src/vsr/client_replies.zig:176",
+        "src/vsr/replica.zig:1010"
+      ],
+      "trigger": "A client-reply write is still in flight when state sync installs a checkpoint with the same session entry. A duplicate request or a peer's `get_reply` arrives before the write or the repair completes.",
+      "wrong_behavior": "`read_reply_sync` finds a matching write for a slot marked faulty, its assertion fails and the replica panics.",
+      "evidence": "`src/vsr/replica.zig:998-1012` marks the slot faulty without looking at pending writes, and `src/vsr/replica.zig:10557-10560` clears only the faulty bits. Callers: `src/vsr/replica.zig:6710`, `src/vsr/replica.zig:3241`. Reproduced by holding the write back; not seen in 2,977 random simulator runs. #1486 and #1511 fixed only the case of a non-matching write. Files: `/mnt/run/tmp/ca/work_d3/run/directed1.log`.",
+      "category": "concurrency",
+      "verification": "MC",
+      "scenario": "Scenario 3",
+      "known": null
+    },
+    {
+      "id": "D-10",
+      "location": [
+        "src/vsr/replica.zig:3499",
+        "src/vsr/replica.zig:10804",
+        "src/vsr/replica.zig:10899"
+      ],
+      "trigger": "State sync completes and no table lies in the sync range, for example after a long read-only phase.",
+      "wrong_behavior": "The replica acknowledges ops that vouch for the checkpoint before the free-set, client-session and manifest blocks of that checkpoint are on its disk.",
+      "evidence": "`fulfill_block` runs the read callbacks (`src/vsr/replica.zig:3499`) before the local write is submitted (`src/vsr/replica.zig:3538`), and nothing waits for those writes. State reproduced in 15 of 15 seeds; WAL replay compensated and no data was lost. Files: `/mnt/run/tmp/ca/work_d3/directed_p1.py`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 3",
+      "known": null
+    },
+    {
+      "id": "D-11",
+      "location": [
+        "src/storage.zig:411",
+        "src/vsr.zig:205",
+        "src/stdx/io/darwin.zig:22"
+      ],
+      "trigger": "macOS only: power loss after a state-synced replica has acknowledged and before its next flush.",
+      "wrong_behavior": "Grid blocks that the acknowledgement vouched for were written without a flush and can be lost.",
+      "evidence": "Grid writes are not synchronous (`src/vsr.zig:205`, `src/stdx/io/darwin.zig:22`) and the commit path flushes only at a checkpoint (`src/vsr/replica.zig:5143-5151`), while the acknowledgement leaves at `src/vsr/replica.zig:10899`. By reading; the sync range in the superblock limits the damage.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-12",
+      "location": [
+        "src/vsr/journal.zig:1395"
+      ],
+      "trigger": "Production configuration: the newest op in a replica's WAL is exactly a checkpoint op, the replica state-syncs to that checkpoint in a quiet cluster, and it restarts (crash or automatic upgrade) before a newer prepare arrives.",
+      "wrong_behavior": "An assertion that can never hold with the production constants fails on every start, so the replica stays down until its data file is replaced.",
+      "evidence": "`assert(op_prepare_max_slot.index == op_checkpoint_slot.index)` needs `op_prepare_max` to be one WAL length above the checkpoint, but it is checkpoint + 1008 with 1024 slots (`src/vsr.zig:1689-1693`); with the test constants it always holds. Reproduced in the simulated cluster with a pipeline of 3, and with an edited production data file (3 of 3 starts). From 87cb2cbff (0.16.4). PR #3901 would remove this code. Files: `/mnt/run/tmp/ca/work_i1/tb_vopr/`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-13",
+      "location": [
+        "src/vsr/replica.zig:6679",
+        "src/vsr/replica.zig:9021",
+        "src/vsr/client.zig:444"
+      ],
+      "trigger": "N>=4. A client's `register` from view v is unknown to the primary of v+1, which is cut off from the replicas but not from clients, and commits in v+2. A backup that has just entered v+2 replies with view v, the primary's reply is lost, and the client's next request reaches the primary of v+1.",
+      "wrong_behavior": "That stale primary sends a `no_session` eviction, which the client accepts. The application is told that its session is gone although it is alive.",
+      "evidence": "The request path (`src/vsr/replica.zig:6663-6681`) lacks the guard `commit_min >= session` that the ping path has (`src/vsr/replica.zig:6072-6073`). The reply keeps the old view because the backup commits before its log view is durable (`src/vsr/replica.zig:2994-2996`, `src/vsr/replica.zig:9021-9026`). Reproduced with 5 replicas. From 0.16.58. Files: `/mnt/run/tmp/ca/work_d4/f2_run2.log`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 4",
+      "known": null
+    },
+    {
+      "id": "D-14",
+      "location": [
+        "src/vsr/replica.zig:6353",
+        "src/vsr/replica.zig:6111"
+      ],
+      "trigger": "During an upgrade the primary on the old release is cut off from the replicas but not from clients. The others finish the upgrade, and an upgraded client (still at view 0) sends a request or ping to the old primary.",
+      "wrong_behavior": "The client is evicted with `client_release_too_high` although the cluster already runs its release.",
+      "evidence": "Both paths require only status normal and being primary (`src/vsr/replica.zig:6345-6358`, `src/vsr/replica.zig:6102-6117`); a new client's view 0 passes the client's own check (`src/vsr/client.zig:444`). Reproduced with N=3. The simulator's clients always use the first release (`src/vopr.zig:426`). Files: `/mnt/run/tmp/ca/work_d4/f3_run.log`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 4",
+      "known": null
+    },
+    {
+      "id": "D-15",
+      "location": [
+        "src/vsr/replica.zig:3975",
+        "src/vsr/replica.zig:1974"
+      ],
+      "trigger": "The primary's OS clock is ahead of the others, its pipeline is idle for 100 ms and a pulse is due (always the case after a start or a state sync).",
+      "wrong_behavior": "The pulse is stamped with the unsynchronized clock and every replica adopts it. Pending transfers expire early, and cluster time stays ahead even after the clock is corrected.",
+      "evidence": "`src/vsr/replica.zig:3975` reads the raw clock although `src/vsr/clock.zig:335-336` says it \"should never be used by the state machine\"; the clock check is skipped for client 0 (`src/vsr/replica.zig:1974`); the value survives `src/vsr/replica.zig:7386-7394` and `src/vsr/replica.zig:5502`. Contradicts `docs/concepts/safety.md:41-44`, `docs/coding/time.md:33-37` and `docs/ARCHITECTURE.md:496-499`. By reading. Simulated replicas share one clock (`src/testing/cluster.zig:262-264`).",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 5",
+      "known": null
+    },
+    {
+      "id": "D-16",
+      "location": [
+        "src/vsr/replica.zig:2336",
+        "src/vsr/replica.zig:2293",
+        "src/vsr/replica.zig:1980"
+      ],
+      "trigger": "The primary's clock is unsynchronized while pending transfers keep expiring, at least one every 10 s or so.",
+      "wrong_behavior": "Every client request is dropped, but each expiry pulse still commits and stops or clears the abdication timer, so the primary keeps its role and the cluster accepts no client request.",
+      "evidence": "Requests start the timer (`src/vsr/replica.zig:1978-1981`); any acknowledged prepare clears it (`src/vsr/replica.zig:2292-2297`, `src/vsr/replica.zig:2334-2336`); pulses skip the clock check (`src/vsr/replica.zig:1974`). 7e211a63e added the timer on the assumption that a commit means progress. By reading.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 5",
+      "known": null
+    },
+    {
+      "id": "D-17",
+      "location": [
+        "src/vsr/replica.zig:1980",
+        "src/vsr/replica.zig:3712"
+      ],
+      "trigger": "One client request is dropped before the primary's clock has synchronized, then the clock synchronizes and no prepare follows for 10 s.",
+      "wrong_behavior": "The timer is not stopped by the synchronization, so a healthy idle primary stops its heartbeats and forces an unnecessary view change.",
+      "evidence": "Start at `src/vsr/replica.zig:1978-1981`, effect at `src/vsr/replica.zig:3702-3713` and `src/vsr/replica.zig:11428-11436`; no code stops the timer when the clock synchronizes. By reading.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 5",
+      "known": null
+    },
+    {
+      "id": "D-18",
+      "location": [
+        "src/vsr/replica.zig:4324",
+        "src/vsr/replica.zig:2334",
+        "src/vsr/replica.zig:4904"
+      ],
+      "trigger": "N>=3. The primary's disk hangs or is very slow while its event loop keeps running.",
+      "wrong_behavior": "Heartbeats continue and the abdication timer is stopped once a prepare has its quorum. At most 8 more prepares are acknowledged, then the cluster accepts nothing although all backups are healthy.",
+      "evidence": "`commit_pipeline` returns while a commit is in progress (`src/vsr/replica.zig:4324-4331`); the timer covers replication only (`src/vsr/replica.zig:2334-2336`); a full pipeline drops requests (`src/vsr/replica.zig:6807-6810`); disk IO has no timeout. Contradicts `docs/concepts/safety.md:54-57` and `docs/concepts/safety.md:88-89`. By reading. Simulated disks always complete.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 5",
+      "known": null
+    },
+    {
+      "id": "D-19",
+      "location": [
+        "src/vsr/replica.zig:2392"
+      ],
+      "trigger": "Requests to the primary are lost while its heartbeats still arrive, and nothing is in flight.",
+      "wrong_behavior": "The primary never learns of the requests and never abdicates, so the cluster serves no client.",
+      "evidence": "The gap is described at `src/vsr/replica.zig:2392-2395`; the test `src/vsr/replica_test.zig:479-495` asserts the unavailability and has the wanted behavior commented out. By reading.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 5",
+      "known": "acknowledged TODO at `src/vsr/replica.zig:2392`, not fixed"
+    },
+    {
+      "id": "D-20",
+      "location": [
+        "src/vsr/replica.zig:3033",
+        "src/vsr/replica.zig:6243",
+        "src/vopr.zig:876"
+      ],
+      "trigger": "A replica, especially one in `recovering_head`, loses only its link to the primary while the rest of the cluster is connected.",
+      "wrong_behavior": "Only the primary answers `get_view`, so the replica cannot catch up or vote. If the primary then fails, the remaining voters may be too few.",
+      "evidence": "`src/vsr/replica.zig:3033` asserts that the answering replica is primary; `get_view` is sent only to `primary_index(view)` (`src/vsr/replica.zig:3784`). The simulator exempts the case (`src/vopr.zig:875-876`, `src/vopr.zig:933-959`). By reading.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 5",
+      "known": "acknowledged TODO at `src/vopr.zig:938`, not fixed"
+    },
+    {
+      "id": "D-21",
+      "location": [
+        "src/vsr/replica.zig:2046",
+        "src/vsr/replica.zig:2062"
+      ],
+      "trigger": "A stale primary keeps resending a prepare above the backups' heads while the current primary is down.",
+      "wrong_behavior": "The prepare counts as a heartbeat for the failure detector before its view is checked, which delays the failover by up to about 20 s.",
+      "evidence": "The signal at `src/vsr/replica.zig:2046` precedes the view check at `src/vsr/replica.zig:2062`. By reading; the delay is bounded.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 5",
+      "known": null
+    },
+    {
+      "id": "D-22",
+      "location": [
+        "src/vsr/replica.zig:1869",
+        "src/vsr/replica.zig:4032"
+      ],
+      "trigger": "A replica advertises the new release and then stops. The last remaining replica receives the new binary afterwards.",
+      "wrong_behavior": "The stopped replica's vote still counts, so the cluster upgrades although not all replicas are ready. If that replica returns with an older binary, it cannot start.",
+      "evidence": "Entries are only replaced, never expired (`src/vsr/replica.zig:1869-1871`), and counted at `src/vsr/replica.zig:4031-4041`; `src/vsr.zig:1257-1261` requires all replicas. Reproduced with N=3 and a control. Files: `/mnt/run/tmp/ca/scratch_d6/U1.log`.",
+      "category": "protocol",
+      "verification": "MC",
+      "scenario": "Scenario 6",
+      "known": null
+    },
+    {
+      "id": "D-23",
+      "location": [
+        "src/storage.zig:237",
+        "src/storage.zig:408"
+      ],
+      "trigger": "The kernel returns a byte count that is not a multiple of 4096 for a data-file read, for example because the file was truncated to an unaligned length.",
+      "wrong_behavior": "The continuation of the partial read fails an alignment assertion and the replica aborts, on every start if the read happens during startup.",
+      "evidence": "`src/storage.zig:237` runs before the offset is advanced at `src/storage.zig:243`, while `src/storage.zig:46-76` is written to handle such reads. Reproduced with real processes: with 512 bytes cut off the data file, 6 of 6 starts abort; without the assertion the replica runs. With 4,340 bytes cut off it depends on timing (1 of 8 clusters). The write path has the same assertion (`src/storage.zig:408`), no trigger known. Files: `/mnt/run/tmp/ca/scripts/i1_e2e_3987.py`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": "#3987 (open, not fixed)"
+    },
+    {
+      "id": "D-24",
+      "location": [
+        "src/cdc/amqp.zig:995",
+        "src/cdc/amqp.zig:977",
+        "src/cdc/amqp.zig:1013"
+      ],
+      "trigger": "The AMQP broker sends a heartbeat while a publish has been sent only partially.",
+      "wrong_behavior": "The 8 heartbeat bytes land inside the message payload and corrupt the AMQP stream, so the CDC process fails and has to publish again.",
+      "evidence": "The only guard looks at the heartbeat state (`src/cdc/amqp.zig:977`), not at the pending publish (`src/cdc/amqp.zig:709-718`). Reproduced over real TCP in 3 of 3 runs. Files: `/mnt/run/tmp/ca/work_i1/tb_sym/`.",
+      "category": "concurrency",
+      "verification": "CR",
+      "scenario": null,
+      "known": "#3986 (open, not fixed)"
+    },
+    {
+      "id": "D-25",
+      "location": [
+        "src/vsr/free_set.zig:469",
+        "src/vsr/grid.zig:1221",
+        "src/vsr/replica.zig:3324"
+      ],
+      "trigger": "Replicas run with different `--limit-storage` values, and the one with the larger limit requests a block beyond the other's limit.",
+      "wrong_behavior": "The smaller replica trips a bit-set bounds assertion and panics instead of ignoring the request.",
+      "evidence": "`maybe(grid.free_set.is_free(address))` evaluates its argument (`src/stdx/stdx.zig:400-402`), which indexes the free set with the peer's address. By reading.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-26",
+      "location": [
+        "src/vsr/replica.zig:7528"
+      ],
+      "trigger": "A peer sends a `register` request with a valid checksum and nonzero fields in the body.",
+      "wrong_behavior": "The primary fails an assertion and panics instead of rejecting the request.",
+      "evidence": "`src/vsr/replica.zig:7528` asserts on unvalidated input; `src/vsr/message_header.zig:628-644` checks only the size of the body. By reading; correct clients send zeros.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-27",
+      "location": [
+        "src/aof.zig:449",
+        "src/aof.zig:461"
+      ],
+      "trigger": "`aof recover` replays a log in which pending transfers expired.",
+      "wrong_behavior": "Pulses are skipped, so nothing expires during the replay. Transfers that were accepted after an expiry are rejected and missing from the recovered cluster, and the tool exits with code 0.",
+      "evidence": "`src/aof.zig:449` drops every reserved operation, which makes the `.pulse` case at `src/aof.zig:460-461` unreachable, while `src/vsr/replica.zig:11464-11465` turns native pulses off because they are \"replayed\". Regression from 99f176e52 (0.15.0). Reproduced with real binaries. Files: `/mnt/run/tmp/ca/scratch_d6/aof/pulse2/`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-28",
+      "location": [
+        "src/aof.zig:174"
+      ],
+      "trigger": "`aof merge` runs on more than 1,024 entries.",
+      "wrong_behavior": "The tool aborts at entry 1,025, and a log of that length with duplicates from a restart cannot be recovered.",
+      "evidence": "The unflushed-entry assertion counts up (`src/aof.zig:174`), but the merge loop (`src/aof.zig:741-776`) never flushes; `test \"aof merge\" {}` is empty (`src/aof.zig:1072`). From 57f7eceaa. Reproduced with the real binary. Files: `/mnt/run/tmp/ca/scratch_d6/aof/merge1/`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-29",
+      "location": [
+        "src/aof.zig:531",
+        "src/aof.zig:689"
+      ],
+      "trigger": "The `size` field of one AOF entry is damaged (torn entry or bit flip) and `aof merge` reads the file.",
+      "wrong_behavior": "All later entries of that file are dropped as a \"truncated entry at EOF\", and the tool exits with code 0.",
+      "evidence": "The read length comes from the unverified size (`src/aof.zig:529-535`) before the magic number and checksum are checked. Reproduced: 500 of 900 entries kept. Files: `/mnt/run/tmp/ca/scratch_d6/aof/merge3/`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-30",
+      "location": [
+        "src/aof.zig:427",
+        "src/vsr/client.zig:378",
+        "src/aof.zig:364",
+        "src/vsr.zig:1463"
+      ],
+      "trigger": "`aof recover` replays a log written by clients of two releases, or is run a second time against the same cluster.",
+      "wrong_behavior": "The first case aborts on an assertion. A second run hangs, or with another release leaves a cluster that panics on its next start.",
+      "evidence": "The tool copies the logged release (`src/aof.zig:427`), which the client asserts to be its own (`src/vsr/client.zig:378`); the client id is fixed (`src/aof.zig:364`); the second register carries timestamp 1, which later fails `src/vsr.zig:1463`. Reproduced with real binaries, N=1. Files: `/mnt/run/tmp/ca/scratch_d6/aof/a3*/`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-31",
+      "location": [
+        "src/multiversion.zig:1093"
+      ],
+      "trigger": "The file at the binary path is 64 MiB or larger (128 MiB for debug builds).",
+      "wrong_behavior": "The replica aborts on an assertion instead of rejecting the file.",
+      "evidence": "`src/multiversion.zig:1132` expects that the buffer can be full, then `binary_read` is called again and asserts that it is not. Reproduced at startup; the one-second monitor uses the same functions. Files: `/mnt/run/tmp/ca/scratch_d6/aof/m1/`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-32",
+      "location": [
+        "src/clients/c/tb_client/context.zig:786",
+        "src/clients/c/tb_client/context.zig:577"
+      ],
+      "trigger": "The C client is evicted while one request is in flight and at least one more batch is queued.",
+      "wrong_behavior": "The queued batches never complete, and the next submit fails an assertion that aborts the host application.",
+      "evidence": "Eviction cancels only the request in flight (`src/clients/c/tb_client/context.zig:786-787`); the next submit asserts that nothing is queued (`src/clients/c/tb_client/context.zig:576-577`). Regression from 7fc2b414c (0.18.0). Reproduced with the real server and library. Files: `/mnt/run/tmp/ca/work_d4/f1/f1.c`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-33",
+      "location": [
+        "src/clients/c/tb_client/signal.zig:132",
+        "src/clients/c/tb_client/signal.zig:54",
+        "src/clients/c/tb_client/signal.zig:100"
+      ],
+      "trigger": "The application calls `tb_client_deinit` while the IO thread handles an earlier notification and has already read `listening` as true.",
+      "wrong_behavior": "The stop notification is lost, the IO thread waits forever and `tb_client_deinit` never returns.",
+      "evidence": "Reading `listening` and changing the state are two steps (`src/clients/c/tb_client/signal.zig:132-142`), and `notify` returns early when already notified (`src/clients/c/tb_client/signal.zig:100`); the caller blocks at `src/clients/c/tb_client/context.zig:945-946`. From 8fa614b98 (0.16.26). Reproduced with the real library after 7,059 to 36,692 open/submit/close cycles. Files: `/mnt/run/tmp/ca/work_d4/f1/f11.c`, `sig/stress.zig`.",
+      "category": "concurrency",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-34",
+      "location": [
+        "src/clients/c/tb_client/signal.zig:45",
+        "src/clients/c/tb_client/context.zig:389"
+      ],
+      "trigger": "`tb_client_init` cannot create its IO thread, for example because of a process limit.",
+      "wrong_behavior": "The error path fails an assertion and aborts the host application instead of returning `TB_INIT_SYSTEM_RESOURCES`.",
+      "evidence": "`errdefer context.signal.deinit()` (`src/clients/c/tb_client/context.zig:389`) runs while the signal is still listening, which `src/clients/c/tb_client/signal.zig:45` forbids. Reproduced. Files: `/mnt/run/tmp/ca/work_d4/f1/f7.c`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-35",
+      "location": [
+        "src/message_bus.zig:342",
+        "src/message_bus.zig:515"
+      ],
+      "trigger": "Creating a socket fails while a client reconnects, for example because the application is out of file descriptors.",
+      "wrong_behavior": "The failure is documented as tolerated, but the caller then fails an assertion and the process aborts.",
+      "evidence": "`src/message_bus.zig:507` says \"Failure is silent and returns the connection to an unused state\"; `src/message_bus.zig:342` asserts that the connections are used. From bbfb444d3 (0.16.32). Reproduced on the client side. Files: `/mnt/run/tmp/ca/work_d4/f1/f4.c`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-36",
+      "location": [
+        "src/vsr/client.zig:328",
+        "src/message_bus.zig:477",
+        "src/message_bus.zig:902"
+      ],
+      "trigger": "A replica is unreachable while enough new clients connect to fill every connection slot of another replica.",
+      "wrong_behavior": "The returning replica gets no slot for up to about 30 s, which can keep the cluster unavailable that much longer.",
+      "evidence": "New clients count as `client_likely`, which `reclaim_connection` does not evict (`src/message_bus.zig:474-477`) although its comment lists any client. The identifying ping (`src/vsr/client.zig:326-328`) is dropped because no connection exists yet. Reproduced with 2 real replicas and 10 slots. Files: `/mnt/run/tmp/ca/work_d4/f5/f5.c`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-37",
+      "location": [
+        "src/vsr.zig:772"
+      ],
+      "trigger": "The network drops messages for a while during sustained pipelining, then the oldest prepare reaches its quorum.",
+      "wrong_behavior": "`Timeout.reset()` keeps the backed-off interval, so the next lost prepare is resent only after up to several seconds instead of 250 ms.",
+      "evidence": "`reset` clears `attempts` and `ticks` but not `after_dynamic` (`src/vsr.zig:772-778`), which only `start` restores (`src/vsr.zig:845-852`). Used at `src/vsr/replica.zig:2332`, `src/vsr/replica.zig:3647`, `src/vsr/replica.zig:3671`. By reading.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-38",
+      "location": [
+        "src/vsr/clock.zig:372"
+      ],
+      "trigger": "A two-replica cluster, or a three-replica cluster with one replica unreachable.",
+      "wrong_behavior": "The primary never measures a round-trip time (or keeps the last one), so every resend after the first uses the 300 ms default even on a fast network.",
+      "evidence": "The loop skips the replica's own sample, but the count is compared with a quorum that includes it (`src/vsr/clock.zig:361-380`). Regression from 72e7087ec. By reading.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-39",
+      "location": [
+        "src/vopr.zig:1287"
+      ],
+      "trigger": "A simulated cluster fails to converge and the simulator checks whether a client reply is missing.",
+      "wrong_behavior": "Replies that are never stored, or that were resent in a later view, count as lost. Runs that are really stuck are then reported as PASSED.",
+      "evidence": "Header-only replies are not stored (`src/vsr/client_replies.zig:7-8`), and a resent reply gets a new checksum (`src/vsr/replica.zig:9042-9043`). Measured with an injected bug: 67 of 111 stuck clusters passed. Test code only. Files: `/mnt/run/tmp/ca/work_d3/tb_blind2/`, `tb_mut/`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-40",
+      "location": [
+        "src/testing/packet_simulator.zig:335"
+      ],
+      "trigger": "The simulator draws the same side for all nodes in the `uniform_partition` mode.",
+      "wrong_behavior": "When all nodes were already on side `true`, the correction changes nothing and no node is isolated.",
+      "evidence": "`src/testing/packet_simulator.zig:333-336`; line 307 promises \"Guaranteed to isolate at least one replica\". Test code only. By reading.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": "PR #3938 (open, not merged)"
+    },
+    {
+      "id": "D-41",
+      "location": [
+        "src/vsr/replica.zig:11993"
+      ],
+      "trigger": "In a two-replica cluster one data file is lost and recreated with `tigerbeetle format`, which the documentation forbids.",
+      "wrong_behavior": "A replica aborts on an assertion with no explanation. The assertion protects committed data, but the operator is not told what is wrong.",
+      "evidence": "The empty replica nacks everything and one nack is enough with N=2; `docs/operating/recovering.md` forbids `format` here, and `recover` needs a healthy cluster. Reproduced with real processes. Files: `/mnt/run/tmp/ca/scripts/i1_e2e_3641.py`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": "#3641 (open, not fixed)"
+    },
+    {
+      "id": "D-42",
+      "location": [
+        "src/vsr/client_sessions.zig:291"
+      ],
+      "trigger": "More clients register than `clients_max` allows, and the session with the oldest commit belongs to a client that is still alive but idle.",
+      "wrong_behavior": "The live client is evicted, because only the age of the last commit is considered.",
+      "evidence": "`src/vsr/client_sessions.zig:291` picks the smallest commit. The maintainers treat it as intended.",
+      "category": "protocol",
+      "verification": "CR",
+      "scenario": null,
+      "known": "#3944 (closed), PR #3945 (closed, not merged); by design"
+    },
+    {
+      "id": "D-43",
+      "location": [
+        "docs/reference/sessions.md:43",
+        "src/vsr/replica.zig:5842"
+      ],
+      "trigger": "A session is evicted while one of its requests is already prepared.",
+      "wrong_behavior": "The request still executes, although the documentation says that no future request of an evicted session will ever execute.",
+      "evidence": "`src/vsr/replica.zig:5842-5843` handles this case on purpose. Reproduced; the request executes once. Documentation defect. Files: `/mnt/run/tmp/ca/work_d4/f9_run.log`.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-44",
+      "location": [
+        "src/vsr/message_header.zig:200",
+        "src/vsr/replica.zig:1676",
+        "src/vsr/replica.zig:1777",
+        "src/vsr/replica.zig:1880",
+        "src/vsr/client.zig:507",
+        "src/message_buffer.zig:141"
+      ],
+      "trigger": "A peer sends a header with a valid checksum but an unexpected field: reserved or unknown command, client 0, replica out of range, or an odd release list.",
+      "wrong_behavior": "The receiving process panics or stops instead of dropping the message.",
+      "evidence": "Each location asserts on or indexes with an unvalidated field. By reading; no correct peer of a supported release was found to send such a message.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": "#316 (open, unknown command is a deliberate stop); #3775 and #2448 (closed as out of scope)"
+    },
+    {
+      "id": "D-45",
+      "location": [
+        "src/clients/c/tb_client/context.zig:314"
+      ],
+      "trigger": "A client is created on macOS while the system-wide limit of open files is reached, or on Windows while Winsock reports that it is not ready, busy or of another version.",
+      "wrong_behavior": "The host application aborts at `unreachable` instead of receiving an error.",
+      "evidence": "`src/clients/c/tb_client/context.zig:311-315` maps two errors and treats the rest as impossible, but the setup can return more of them: `src/stdx/posix.zig:1079` (macOS), `src/stdx/windows.zig:367-369` (Windows). Not on Linux: since 0.18.0 clients use epoll there (`build.zig:247-251`), so the refused io_uring of #3913 no longer matters. By reading.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": "#3913 (closed, fixed for Linux in 0.18.0) and PR #3914 (open, not merged)"
+    },
+    {
+      "id": "D-46",
+      "location": [
+        "src/clients/node/node.zig:28",
+        "src/clients/node/node.zig:31",
+        "src/clients/node/node.zig:73"
+      ],
+      "trigger": "The Node client is loaded in more than one JavaScript environment, for example in worker threads.",
+      "wrong_behavior": "Process-wide N-API values from one environment are used in another and the process crashes.",
+      "evidence": "Module-level variables at `src/clients/node/node.zig:28` and `src/clients/node/node.zig:31`, set at `src/clients/node/node.zig:73`. By reading.",
+      "category": "concurrency",
+      "verification": "CR",
+      "scenario": null,
+      "known": "#3664 (open) and PR #3905 (open, not merged)"
+    },
+    {
+      "id": "D-47",
+      "location": [
+        "src/repl/terminal.zig:294"
+      ],
+      "trigger": "The terminal answers the REPL's cursor-position queries out of order.",
+      "wrong_behavior": "The REPL crashes.",
+      "evidence": "`src/repl/terminal.zig:288-306` asks twice and does not match replies to requests. By reading.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": "#3846 (open) and PR #3929 (open, not merged)"
+    },
+    {
+      "id": "D-48",
+      "location": [
+        "src/stdx/io/linux.zig:757",
+        "src/storage.zig:449"
+      ],
+      "trigger": "A data-file write returns EAGAIN.",
+      "wrong_behavior": "The replica panics with \"impossible write\", while a read with the same error is retried.",
+      "evidence": "Writes map EAGAIN to `WouldBlock` (`src/stdx/io/linux.zig:757`); reads retry (`src/stdx/io/linux.zig:615-620`). By reading; no file system is known to do this for writes.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-49",
+      "location": [
+        "src/stdx/io/linux.zig:1566"
+      ],
+      "trigger": "The data file is a block device that is still held briefly by the previous process at a restart.",
+      "wrong_behavior": "The exclusive open fails at once, whereas the lock on a regular file is retried.",
+      "evidence": "`src/stdx/io/linux.zig:1566` has no retry, `src/stdx/io/linux.zig:1590` does. Inferred from the difference, not executed.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-50",
+      "location": [
+        "src/message_pool.zig:91",
+        "src/message_bus.zig:117"
+      ],
+      "trigger": "Every message budget of a replica is at its maximum and all connections are in use, including the extra one for an explicit shutdown.",
+      "wrong_behavior": "The message pool is sized for one connection too few and could run out, which stops the process.",
+      "evidence": "`src/message_pool.zig:91` counts one connection fewer than `src/message_bus.zig:117` since 9720e47bc. By reading; theoretical.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-51",
+      "location": [
+        "src/vsr/superblock.zig:1398",
+        "src/vsr/superblock.zig:1423"
+      ],
+      "trigger": "A damaged superblock copy is repaired at startup.",
+      "wrong_behavior": "The repaired copy is never read back, so a failed repair is not noticed, although a branch exists that expects a check.",
+      "evidence": "On open the write callback goes straight back to `repair` (`src/vsr/superblock.zig:1193-1197`), while every other caller reads the copies again (`src/vsr/superblock.zig:1199-1201`); the \"just verified\" branch (`src/vsr/superblock.zig:1398-1401`) is never reached. By reading; the other copies still form a quorum.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-52",
+      "location": [
+        "src/stdx/io/darwin.zig:1130"
+      ],
+      "trigger": "macOS: `F_FULLFSYNC` fails, for example with an IO error.",
+      "wrong_behavior": "The code falls back to a plain `fsync`, which may succeed and hide the error, so data is assumed to be durable.",
+      "evidence": "`src/stdx/io/darwin.zig:1127-1130`; the comment calls it \"of dubious safety\". By reading.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": "acknowledged TODO at `src/stdx/io/darwin.zig:1127`, not fixed"
+    },
+    {
+      "id": "D-53",
+      "location": [
+        "src/storage.zig:432",
+        "src/storage.zig:433",
+        "src/storage.zig:456"
+      ],
+      "trigger": "A write returns a temporary EIO, ETIMEDOUT or 0 bytes.",
+      "wrong_behavior": "The replica panics instead of retrying.",
+      "evidence": "Three panics, each with a comment that describes the case. By reading; a restart recovers.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": "acknowledged TODOs at `src/storage.zig:431-456`, not fixed"
+    },
+    {
+      "id": "D-54",
+      "location": [
+        "src/message_bus.zig:150",
+        "src/message_bus.zig:335",
+        "src/message_bus.zig:509"
+      ],
+      "trigger": "A replica's address changes, or only the lower-numbered replica is unable to open connections.",
+      "wrong_behavior": "Addresses are fixed at the start and a replica dials only replicas with a higher index, so the link is not re-established until processes are restarted.",
+      "evidence": "`src/message_bus.zig:150`, `src/message_bus.zig:335`. By reading.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": "#74 and #3925 (closed, not planned)"
+    },
+    {
+      "id": "D-55",
+      "location": [
+        "src/stdx/io/windows.zig:932",
+        "src/storage.zig:336"
+      ],
+      "trigger": "Windows: a data-file read hits a bad sector.",
+      "wrong_behavior": "The error arrives as `error.Unexpected` and the replica panics, where Linux zeroes the sector and repairs it.",
+      "evidence": "`src/stdx/io/windows.zig:924-933` does not map the device error; `src/storage.zig:336-351` panics on it. By reading.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-56",
+      "location": [
+        "src/stdx/io/darwin.zig:726"
+      ],
+      "trigger": "macOS: `send` returns a network error such as ENETUNREACH.",
+      "wrong_behavior": "The code treats it as `unreachable` and aborts.",
+      "evidence": "`src/stdx/io/darwin.zig:726`. By reading; it is not known whether macOS returns these errors on a connected socket.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-57",
+      "location": [
+        "src/vsr/replica.zig:5634"
+      ],
+      "trigger": "Replicas run with different `--limit-request` values, and a client registers through the primary with the larger one.",
+      "wrong_behavior": "A backup with the smaller limit fails an assertion when it executes the register, on every replay.",
+      "evidence": "`src/vsr/replica.zig:5634-5635` compares the agreed limit with the local one. By reading; a configuration mismatch.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-58",
+      "location": [
+        "src/tigerbeetle/main.zig:297"
+      ],
+      "trigger": "The replicas of a new cluster are formatted with different releases.",
+      "wrong_behavior": "Their root checkpoints differ, and replicas panic once prepares carry the id of the first checkpoint.",
+      "evidence": "Same cause as D-6; the check fails at `src/vsr/replica.zig:2176-2197`. Nothing compares the releases earlier. By reading.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": "related to #621 (open): the configuration is not part of the root prepare"
+    },
+    {
+      "id": "D-59",
+      "location": [
+        "src/vsr/replica.zig:12447",
+        "src/vsr/replica_reformat.zig:78"
+      ],
+      "trigger": "None at present, both functions are unused.",
+      "wrong_behavior": "`PipelineCache.empty()` returns the opposite of its name, and `done()` returns a field that does not exist and would not compile if it were used.",
+      "evidence": "By reading; no callers.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    },
+    {
+      "id": "D-60",
+      "location": [
+        "src/vopr.zig:1102"
+      ],
+      "trigger": "The simulator diagnoses a stuck cluster whose disks have the torn layout of D-2 or D-3.",
+      "wrong_behavior": "Its diagnosis looks able to reach `unreachable` and crash instead of reporting the result.",
+      "evidence": "`src/vopr.zig:1094-1107`. Inferred from the code, no run was made. Test code only.",
+      "category": "low-level",
+      "verification": "CR",
+      "scenario": null,
+      "known": null
+    }
+  ]
+}

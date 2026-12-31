@@ -1,0 +1,74 @@
+{
+  "id": "CR-D-51",
+  "title": "Acknowledged transfers can be lost after a replica restarts and its superblock repair writes silently fail",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "For caller .open, write_header_callback returns to repair(), and repair() calls release() after the last write. The .verify read that every other caller does is never issued, so a replica continues with 2 of 4 copies of its newest superblock although the write quorum is 3 of 4.",
+  "trigger": "A backup restarts with 2 of 4 copies of its newest superblock, both repair writes are lost by the disk, it acknowledges prepares in that view, and one of the two good copies is unreadable at a later restart.",
+  "consequence": "The previous superblock wins 2 to 1, the durable log_view goes backwards, recovery drops acknowledged prepares, and the next view change discards a transfer that the client was told is created.",
+  "sites": [
+    "src/vsr/superblock.zig:write_header_callback",
+    "src/vsr/superblock.zig:read_header_callback",
+    "src/vsr/superblock.zig:repair"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The disk can acknowledge a write without applying it, and a read then returns the old contents.",
+    "A backup with log_view == view writes no superblock between open() and its next view change or checkpoint.",
+    "Single-replica clusters are not affected, because they write a verified superblock before they serve requests.",
+    "Both repair writes must be lost: with one lost repair, 3 of 4 copies remain and the newest superblock still wins."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/superblock.zig",
+      "start": "        fn write_header_callback(write: *Storage.Write) void {",
+      "end": "        fn read_working("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/superblock.zig",
+      "start": "        fn read_header_callback(read: *Storage.Read) void {",
+      "end": "        fn acquire(superblock: *SuperBlock, context: *Context) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/superblock_quorums.zig",
+      "start": "        pub const Threshold = enum {",
+      "end": "        fn count_copy("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "                // Solo replicas must increment their view after recovery.",
+      "end": "            maybe(self.status == .normal);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn transition_to_normal_from_recovering_status(self: *Replica) void {",
+      "end": "        fn transition_to_normal_from_recovering_head_status(self: *Replica, view_new: u32) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "            // Discard headers which we are certain do not belong in the current log_view.",
+      "end": "        /// Returns the slots that are safe to truncate."
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-51/investigation.md",
+    "repro/test_bugCR-D-51_unverified_superblock_repair.py",
+    "confirmation/CR-D-51/run-original-all.log",
+    "confirmation/CR-D-51/run-original-batch2.log",
+    "confirmation/CR-D-51/run-original-final.log",
+    "confirmation/CR-D-51/run-original-final2.log",
+    "confirmation/CR-D-51/run-unpatched-intree.log",
+    "confirmation/CR-D-51/run-unpatched-intree2.log",
+    "confirmation/CR-D-51/run-fixed.log",
+    "confirmation/CR-D-51/run-fixed-batch2.log",
+    "confirmation/CR-D-51/fix-regression-checks.log",
+    "confirmation/CR-D-51/readback-fix.patch"
+  ]
+}

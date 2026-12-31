@@ -1,0 +1,212 @@
+[   0.0s] tools and binaries ready
+[   1.2s] setup ready; the transfer reads the grid block at offset 1148715008
+[  42.6s] results
+
+=== restart/windows  [bug]  as expected
+  replica 2, start 1: exited rc=3: panic: impossible read
+  replica 2, start 2: exited rc=3: panic: impossible read
+  replica 2, start 3: exited rc=3: panic: impossible read
+  client write (needs replicas 0 and 2): no reply in 20s
+  lost sector restored from replica 0: no
+    | replica2.start1: 2026-12-24 22:52:52.420Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start1: thread 320 panic: impossible read
+    | replica2.start2: 2026-12-24 22:52:55.951Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start2: thread 440 panic: impossible read
+    | replica2.start3: 2026-12-24 22:52:59.358Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start3: thread 448 panic: impossible read
+    | filesystem:      22:52:52.420Z FAIL  read  file=0_2.tigerbeetle offset=1027964928 size=1048576 errno=5 (bad sector at 1027964928)
+    | filesystem:      22:52:59.358Z FAIL  read  file=0_2.tigerbeetle offset=1027964928 size=1048576 errno=5 (bad sector at 1027964928)
+    | filesystem:      3 failed reads, 0 rewrites of the bad sector
+
+=== restart/windows-debug  [bug]  as expected
+  replica 2, start 1: exited rc=3: panic: impossible read
+  replica 2, start 2: exited rc=3: panic: impossible read
+  replica 2, start 3: exited rc=3: panic: impossible read
+  client write (needs replicas 0 and 2): no reply in 20s
+  lost sector restored from replica 0: no
+    | replica2.start1: error.Unexpected: GetLastError(23): CRC
+    | replica2.start1: 2026-12-24 22:52:53.821Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start1: thread 384 panic: impossible read
+    | replica2.start2: error.Unexpected: GetLastError(23): CRC
+    | replica2.start2: 2026-12-24 22:53:02.664Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start2: thread 456 panic: impossible read
+    | replica2.start3: error.Unexpected: GetLastError(23): CRC
+    | replica2.start3: 2026-12-24 22:53:07.277Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start3: thread 464 panic: impossible read
+    | filesystem:      22:52:53.655Z FAIL  read  file=0_2.tigerbeetle offset=1027964928 size=1048576 errno=5 (bad sector at 1027964928)
+    | filesystem:      22:53:07.132Z FAIL  read  file=0_2.tigerbeetle offset=1027964928 size=1048576 errno=5 (bad sector at 1027964928)
+    | filesystem:      3 failed reads, 0 rewrites of the bad sector
+
+=== restart/windows-stock-wine  [bug]  as expected
+  replica 2, start 1: exited rc=3: panic: impossible read
+  replica 2, start 2: exited rc=3: panic: impossible read
+  replica 2, start 3: exited rc=3: panic: impossible read
+  client write (needs replicas 0 and 2): no reply in 20s
+  lost sector restored from replica 0: no
+    | replica2.start1: 2026-12-24 22:52:52.271Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start1: thread 304 panic: impossible read
+    | replica2.start2: 2026-12-24 22:52:55.951Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start2: thread 312 panic: impossible read
+    | replica2.start3: 2026-12-24 22:52:59.154Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start3: thread 320 panic: impossible read
+    | filesystem:      22:52:52.271Z FAIL  read  file=0_2.tigerbeetle offset=1027964928 size=1048576 errno=5 (bad sector at 1027964928)
+    | filesystem:      22:52:59.154Z FAIL  read  file=0_2.tigerbeetle offset=1027964928 size=1048576 errno=5 (bad sector at 1027964928)
+    | filesystem:      3 failed reads, 0 rewrites of the bad sector
+
+=== serving/windows  [bug]  as expected
+  replica 2, start 1: running, then: exited rc=3: panic: impossible read
+  replica 2, start 2: running, then: exited rc=3: panic: impossible read
+  replica 2, start 3: running, then: exited rc=3: panic: impossible read
+  client request before: ok in 6.4s;  transfer that reads the bad sector: no reply in 20s
+  client write (needs replicas 0 and 2): no reply in 20s
+  lost sector restored from replica 0: no
+    | replica2.start1: 2026-12-24 22:52:52.656Z info(main): 2: cluster=0: listening on 127.0.0.1:60415
+    | replica2.start1: 2026-12-24 22:53:00.849Z error(storage): impossible read: offset=1148715008 buffer.len=524288 error=Unexpected
+    | replica2.start1: thread 336 panic: impossible read
+    | replica2.start2: 2026-12-24 22:53:23.446Z info(main): 2: cluster=0: listening on 127.0.0.1:60415
+    | replica2.start2: 2026-12-24 22:53:23.966Z error(storage): impossible read: offset=1148715008 buffer.len=524288 error=Unexpected
+    | replica2.start2: thread 472 panic: impossible read
+    | replica2.start3: 2026-12-24 22:53:27.669Z info(main): 2: cluster=0: listening on 127.0.0.1:60415
+    | replica2.start3: 2026-12-24 22:53:27.696Z error(storage): impossible read: offset=1148715008 buffer.len=524288 error=Unexpected
+    | replica2.start3: thread 480 panic: impossible read
+    | filesystem:      22:53:00.849Z FAIL  read  file=0_2.tigerbeetle offset=1148715008 size=524288 errno=5 (bad sector at 1148715008)
+    | filesystem:      22:53:27.696Z FAIL  read  file=0_2.tigerbeetle offset=1148715008 size=524288 errno=5 (bad sector at 1148715008)
+    | filesystem:      3 failed reads, 0 rewrites of the bad sector
+
+=== scrubber/windows  [bug]  as expected
+  replica 2, start 1: running, no client requests, then: exited rc=3: panic: impossible read
+  lost sector restored from replica 0: no
+    | replica2.start1: 2026-12-24 22:52:59.308Z debug(grid_scrubber): 2: read_next: address=13 checksum=1a506ffe1d40c0251f2536131aa03937 type=value
+    | replica2.start1: 2026-12-24 22:52:52.666Z info(main): 2: cluster=0: listening on 127.0.0.1:34915
+    | replica2.start1: 2026-12-24 22:52:59.308Z error(storage): impossible read: offset=1147666432 buffer.len=524288 error=Unexpected
+    | replica2.start1: thread 352 panic: impossible read
+    | filesystem:      22:52:59.308Z FAIL  read  file=0_2.tigerbeetle offset=1147666432 size=524288 errno=5 (bad sector at 1147666432)
+    | filesystem:      1 failed reads, 0 rewrites of the bad sector
+
+=== superblock/windows  [bug]  as expected
+  replica 2, start 1: exited rc=3: panic: impossible read
+    | replica2.start1: 2026-12-24 22:52:48.512Z error(storage): impossible read: offset=0 buffer.len=8192 error=Unexpected
+    | replica2.start1: thread 296 panic: impossible read
+    | filesystem:      22:52:48.511Z FAIL  read  file=0_2.tigerbeetle offset=0 size=8192 errno=5 (bad sector at 0)
+    | filesystem:      1 failed reads, 0 rewrites of the bad sector
+
+=== wal_headers/windows  [bug]  as expected
+  replica 2, start 1: exited rc=3: panic: impossible read
+    | replica2.start1: 2026-12-24 22:52:50.790Z error(storage): impossible read: offset=98304 buffer.len=262144 error=Unexpected
+    | replica2.start1: thread 304 panic: impossible read
+    | filesystem:      22:52:50.790Z FAIL  read  file=0_2.tigerbeetle offset=98304 size=262144 errno=5 (bad sector at 348160)
+    | filesystem:      1 failed reads, 0 rewrites of the bad sector
+
+=== restart/windows-no-fault  [control]  as expected
+  replica 2, start 1: running
+  client write (needs replicas 0 and 2): ok in 6.5s
+    | replica2.start1: 2026-12-24 22:52:52.590Z info(main): 2: cluster=0: listening on 127.0.0.1:60295
+    | filesystem:      0 failed reads, 0 rewrites of the bad sector
+
+=== restart/linux  [control]  as expected
+  replica 2, start 1: running
+  client write (needs replicas 0 and 2): ok in 6.8s
+  lost sector restored from replica 0: yes
+    | replica2.start1: 2026-12-24 22:52:50.340Z warning(storage): latent sector error: offset=1027964928, subdividing read...
+    | replica2.start1: 2026-12-24 22:52:50.344Z warning(storage): latent sector error: offset=1027964928, zeroing sector...
+    | replica2.start1: 2026-12-24 22:52:50.479Z info(main): 2: cluster=0: listening on 127.0.0.1:60871
+    | filesystem:      22:52:50.340Z FAIL  read  file=0_2.tigerbeetle offset=1027964928 size=1048576 errno=5 (bad sector at 1027964928)
+    | filesystem:      22:52:51.837Z HEAL  write file=0_2.tigerbeetle offset=1027964928 size=4096 (bad sector at 1027964928 remapped)
+    | filesystem:      9 failed reads, 1 rewrites of the bad sector
+
+=== serving/linux  [control]  as expected
+  replica 2, start 1: running, then: running
+  client request before: ok in 6.4s;  transfer that reads the bad sector: ok in 0.7s
+  client write (needs replicas 0 and 2): ok in 1.3s
+  lost sector restored from replica 0: yes
+    | replica2.start1: 2026-12-24 22:52:50.521Z info(main): 2: cluster=0: listening on 127.0.0.1:53343
+    | replica2.start1: 2026-12-24 22:52:58.548Z warning(storage): latent sector error: offset=1148715008, subdividing read...
+    | replica2.start1: 2026-12-24 22:52:58.549Z warning(storage): latent sector error: offset=1148715008, zeroing sector...
+    | filesystem:      22:52:58.548Z FAIL  read  file=0_2.tigerbeetle offset=1148715008 size=524288 errno=5 (bad sector at 1148715008)
+    | filesystem:      22:52:58.576Z HEAL  write file=0_2.tigerbeetle offset=1148715008 size=307200 (bad sector at 1148715008 remapped)
+    | filesystem:      8 failed reads, 1 rewrites of the bad sector
+
+=== scrubber/linux  [control]  as expected
+  replica 2, start 1: running, no client requests, then: running
+  lost sector restored from replica 0: yes
+    | replica2.start1: 2026-12-24 22:52:57.100Z debug(grid_scrubber): 2: read_next: address=23 checksum=6b53561a64e9f7d0624f444c30537542 type=value
+    | replica2.start1: 2026-12-24 22:52:50.486Z info(main): 2: cluster=0: listening on 127.0.0.1:51335
+    | replica2.start1: 2026-12-24 22:52:57.100Z warning(storage): latent sector error: offset=1152909312, subdividing read...
+    | replica2.start1: 2026-12-24 22:52:57.101Z warning(storage): latent sector error: offset=1152909312, zeroing sector...
+    | replica2.start1: 2026-12-24 22:53:07.146Z warning(replica): 2N: on_grid_scrub_timeout: fault found: block_address=23 block_checksum=6b53561a64e9f7d0624f444c30537542 block_type=value
+    | filesystem:      22:52:57.100Z FAIL  read  file=0_2.tigerbeetle offset=1152909312 size=524288 errno=5 (bad sector at 1152909312)
+    | filesystem:      22:53:07.159Z HEAL  write file=0_2.tigerbeetle offset=1152909312 size=307200 (bad sector at 1152909312 remapped)
+    | filesystem:      8 failed reads, 1 rewrites of the bad sector
+
+=== superblock/linux  [control]  as expected
+  replica 2, start 1: running
+    | replica2.start1: 2026-12-24 22:52:48.372Z warning(storage): latent sector error: offset=0, subdividing read...
+    | replica2.start1: 2026-12-24 22:52:48.373Z warning(storage): latent sector error: offset=0, zeroing sector...
+    | replica2.start1: 2026-12-24 22:52:50.406Z info(main): 2: cluster=0: listening on 127.0.0.1:51219
+    | filesystem:      22:52:48.372Z FAIL  read  file=0_2.tigerbeetle offset=0 size=8192 errno=5 (bad sector at 0)
+    | filesystem:      22:52:48.373Z HEAL  write file=0_2.tigerbeetle offset=0 size=8192 (bad sector at 0 remapped)
+    | filesystem:      2 failed reads, 1 rewrites of the bad sector
+
+=== wal_headers/linux  [control]  as expected
+  replica 2, start 1: running
+    | replica2.start1: 2026-12-24 22:52:49.740Z warning(storage): latent sector error: offset=98304, subdividing read...
+    | replica2.start1: 2026-12-24 22:52:49.742Z warning(storage): latent sector error: offset=348160, zeroing sector...
+    | replica2.start1: 2026-12-24 22:52:50.281Z info(main): 2: cluster=0: listening on 127.0.0.1:56813
+    | filesystem:      22:52:49.739Z FAIL  read  file=0_2.tigerbeetle offset=98304 size=262144 errno=5 (bad sector at 348160)
+    | filesystem:      22:52:49.742Z FAIL  read  file=0_2.tigerbeetle offset=348160 size=4096 errno=5 (bad sector at 348160)
+    | filesystem:      8 failed reads, 0 rewrites of the bad sector
+
+=== restart/windows-fixed  [fix]  as expected
+  replica 2, start 1: running
+  client write (needs replicas 0 and 2): ok in 6.8s
+  lost sector restored from replica 0: yes
+    | replica2.start1: 2026-12-24 22:52:53.169Z warning(storage): latent sector error: offset=1027964928, subdividing read...
+    | replica2.start1: 2026-12-24 22:52:53.175Z warning(storage): latent sector error: offset=1027964928, zeroing sector...
+    | replica2.start1: 2026-12-24 22:52:58.408Z info(main): 2: cluster=0: listening on 127.0.0.1:59249
+    | filesystem:      22:52:53.168Z FAIL  read  file=0_2.tigerbeetle offset=1027964928 size=1048576 errno=5 (bad sector at 1027964928)
+    | filesystem:      22:52:59.225Z HEAL  write file=0_2.tigerbeetle offset=1027964928 size=4096 (bad sector at 1027964928 remapped)
+    | filesystem:      9 failed reads, 1 rewrites of the bad sector
+
+=== serving/windows-fixed  [fix]  as expected
+  replica 2, start 1: running, then: running
+  client request before: ok in 6.8s;  transfer that reads the bad sector: ok in 1.0s
+  client write (needs replicas 0 and 2): ok in 1.3s
+  lost sector restored from replica 0: yes
+    | replica2.start1: 2026-12-24 22:52:58.234Z info(main): 2: cluster=0: listening on 127.0.0.1:36069
+    | replica2.start1: 2026-12-24 22:53:06.946Z warning(storage): latent sector error: offset=1148715008, subdividing read...
+    | replica2.start1: 2026-12-24 22:53:06.947Z warning(storage): latent sector error: offset=1148715008, zeroing sector...
+    | filesystem:      22:53:06.946Z FAIL  read  file=0_2.tigerbeetle offset=1148715008 size=524288 errno=5 (bad sector at 1148715008)
+    | filesystem:      22:53:07.082Z HEAL  write file=0_2.tigerbeetle offset=1148715008 size=307200 (bad sector at 1148715008 remapped)
+    | filesystem:      8 failed reads, 1 rewrites of the bad sector
+
+=== scrubber/windows-fixed  [fix]  as expected
+  replica 2, start 1: running, no client requests, then: running
+  lost sector restored from replica 0: yes
+    | replica2.start1: 2026-12-24 22:53:05.120Z debug(grid_scrubber): 2: read_next: address=37 checksum=0dc963ce5932752d5adda4fbefafb176 type=value
+    | replica2.start1: 2026-12-24 22:52:58.238Z info(main): 2: cluster=0: listening on 127.0.0.1:38267
+    | replica2.start1: 2026-12-24 22:53:05.122Z warning(storage): latent sector error: offset=1160249344, subdividing read...
+    | replica2.start1: 2026-12-24 22:53:05.123Z warning(storage): latent sector error: offset=1160249344, zeroing sector...
+    | replica2.start1: 2026-12-24 22:53:15.366Z warning(replica): 2N: on_grid_scrub_timeout: fault found: block_address=37 block_checksum=0dc963ce5932752d5adda4fbefafb176 block_type=value
+    | filesystem:      22:53:05.122Z FAIL  read  file=0_2.tigerbeetle offset=1160249344 size=524288 errno=5 (bad sector at 1160249344)
+    | filesystem:      22:53:15.544Z HEAL  write file=0_2.tigerbeetle offset=1160249344 size=524288 (bad sector at 1160249344 remapped)
+    | filesystem:      8 failed reads, 1 rewrites of the bad sector
+
+=== restart/linux-ENODATA  [note]  as expected
+  replica 2, start 1: exited rc=-6: panic: impossible read
+  replica 2, start 2: exited rc=-6: panic: impossible read
+  replica 2, start 3: exited rc=-6: panic: impossible read
+  client write (needs replicas 0 and 2): no reply in 20s
+  lost sector restored from replica 0: no
+    | replica2.start1: 2026-12-24 22:52:50.323Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start1: thread 1970838 panic: impossible read
+    | replica2.start2: 2026-12-24 22:52:52.313Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start2: thread 1970879 panic: impossible read
+    | replica2.start3: 2026-12-24 22:52:53.978Z error(storage): impossible read: offset=1027964928 buffer.len=1048576 error=Unexpected
+    | replica2.start3: thread 1970916 panic: impossible read
+    | filesystem:      22:52:50.322Z FAIL  read  file=0_2.tigerbeetle offset=1027964928 size=1048576 errno=61 (bad sector at 1027964928)
+    | filesystem:      22:52:53.978Z FAIL  read  file=0_2.tigerbeetle offset=1027964928 size=1048576 errno=61 (bad sector at 1027964928)
+    | filesystem:      3 failed reads, 0 rewrites of the bad sector
+
+Windows replica starts that hit the bad sector and died: 15/15;  controls: 0/6;  with the fix: 0/3
+RESULT: BUG REPRODUCED, all controls passed
+[  42.6s] done

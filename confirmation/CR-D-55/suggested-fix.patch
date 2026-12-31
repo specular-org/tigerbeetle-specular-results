@@ -1,0 +1,14 @@
+diff --git a/src/stdx/io/windows.zig b/src/stdx/io/windows.zig
+index 70d744f71..f79fbf72c 100644
+--- a/src/stdx/io/windows.zig
++++ b/src/stdx/io/windows.zig
+@@ -929,6 +929,9 @@ pub const IO = struct {
+             // ReadFile and WriteFile don't allow partial IO (acting more like readAll/writeAll)
+             // so assume the offset is correct and simulate partial IO by returning 0 bytes moved.
+             .HANDLE_EOF => return 0,
++            // The device could not transfer some sectors (an internal CRC or hardware failure).
++            // Linux and Darwin report this as EIO; Storage repairs it like a checksum failure.
++            .CRC, .SECTOR_NOT_FOUND, .IO_DEVICE => error.InputOutput,
+             else => |err| return os.windows.unexpectedError(err),
+         };
+     }

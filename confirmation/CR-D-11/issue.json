@@ -1,0 +1,104 @@
+{
+  "id": "CR-D-11",
+  "title": "macOS: cluster permanently stops committing after losing one machine, because a synced replica acknowledged unflushed blocks, then lost power",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "When the last missing table block has been written, sync_enqueue_tables() clears sync_tables and at once sends the prepare_oks that were withheld until the checkpoint was complete. Nothing checks Storage.completed_writes_flushed(). On macOS a grid write is pwrite() without F_FULLFSYNC (IO.dsync_all is false and Zone.grid.dsync() is false), so those blocks may still be in the drive's volatile cache.",
+  "trigger": "Three replicas on macOS. C state syncs to a checkpoint that is not durable yet, acknowledges, and loses power before its next synchronous write. A has counted the acknowledgement, so lagging backup B overwrites log entries it needs to rebuild that checkpoint. B restarts and state syncs its superblock from A, then A is lost for good.",
+  "consequence": "The lost blocks exist on neither remaining replica. Both withhold prepare_oks until their tables are complete, so commits stop at the next checkpoint's trigger plus one pipeline. Client requests are never answered, and `tigerbeetle recover` cannot bring a replacement for A into the cluster. If A survives, C fetches the blocks again and the cluster recovers.",
+  "sites": [
+    "src/vsr/replica.zig:sync_enqueue_tables",
+    "src/vsr/replica.zig:send_prepare_oks_after_syncing_tables",
+    "src/vsr/replica.zig:sync_grid_done",
+    "src/vsr.zig:Zone.dsync",
+    "src/storage.zig:start_write",
+    "src/stdx/io/darwin.zig:dsync_all"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The platform is macOS: IO.dsync_all is false there and true on Linux and Windows.",
+    "A power failure can lose data that was written with pwrite() but not yet covered by F_FULLFSYNC. Any later synchronous write to the data file persists all earlier grid writes, so the exposure ends at the replica's next synchronous write.",
+    "The synced checkpoint is not durable by commit number yet; otherwise no acknowledgement was withheld.",
+    "The only replica that holds the blocks (A) is lost permanently after the power failure. While A survives, grid repair restores the blocks and masks the defect.",
+    "A second backup lags by a checkpoint, for example because its disk is slow, and restarts.",
+    "Reproduced in TigerBeetle's cluster simulator with a test-only model of the power failure (state injection). src/stdx/io/darwin.zig was read and compiled for macOS, but not executed."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "    pub fn dsync(zone: Zone) bool {",
+      "end": "    // Ensuring only the grid can be written without dsync is critical to safety, given the other"
+    },
+    {
+      "root": "source",
+      "path": "src/storage.zig",
+      "start": "        fn start_write(self: *Storage, write: *Storage.Write) void {",
+      "end": "        fn flush_sectors_callback("
+    },
+    {
+      "root": "source",
+      "path": "src/storage.zig",
+      "start": "        pub fn completed_writes_flushed(storage: *const Storage) bool {",
+      "end": "        fn write_flush_needed(storage: *const Storage, zone: vsr.Zone) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/stdx/io/darwin.zig"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/grid.zig",
+      "start": "        fn write_block_callback(completion: *Storage.Write) void {",
+      "end": "        /// Fetch the block synchronously from the write queues, if possible."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            // Verify that the new request will fit in the WAL.",
+      "end": "                        \"(too far ahead, commit_min={} op={} commit_max={} prepare_max={})\", .{"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn grid_repair_block_callback(grid_write: *Grid.Write) void {",
+      "end": "        fn on_ping_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn commit_checkpoint_data_flush(self: *Replica) void {",
+      "end": "        fn commit_checkpoint_data_flush_callback(flush: *Storage.Flush) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn op_prepare_ok_max(self: *const Replica) u64 {",
+      "end": "        /// Returns checkpoint id associated with the op."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_prepare_ok(self: *Replica, header: *const Header.Prepare) void {",
+      "end": "        fn send_exit_view(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn sync_grid_done(self: *const Replica) bool {",
+      "end": "        fn release_transition(self: *Replica, source: SourceLocation) void {"
+    }
+  ],
+  "evidence": [
+    "repro/test_bugCR-D-11_unflushed_sync_ack.sh",
+    "repro/test_bugCR-D-11_unflushed_sync_ack.log",
+    "confirmation/CR-D-11/investigation.md",
+    "confirmation/CR-D-11/evidence/harness.diff",
+    "confirmation/CR-D-11/evidence/fix_prototype.patch",
+    "confirmation/CR-D-11/evidence/platform_constants.log",
+    "confirmation/CR-D-11/evidence/long_stall.log",
+    "confirmation/CR-D-11/evidence/fix_cluster_tests.log",
+    "confirmation/CR-D-11/evidence/fix_fuzzer.log"
+  ]
+}

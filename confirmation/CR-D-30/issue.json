@@ -1,0 +1,45 @@
+{
+  "id": "CR-D-30",
+  "title": "`aof recover` aborts on a log with clients of two releases, and a second run hangs or leaves a cluster that panics at start",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "The tool sends each entry with the release of the client that wrote it, but the client library asserts its own release. The tool's client id is its release number, so a second run with that release registers an id that already has a session. Every registration has the fixed timestamp 1, which the replica accepts in recovery mode even after newer operations.",
+  "trigger": "An operator runs `aof recover` on a log that has requests of clients of two releases, or runs the tool a second time on the same cluster.",
+  "consequence": "The tool aborts and only the entries before the first other release are recovered. A second run with the same release waits forever. A second run with another release leaves a data file that panics at the next start.",
+  "sites": [
+    "src/aof.zig:427",
+    "src/aof.zig:364",
+    "src/vsr/client.zig:301",
+    "src/vsr/client.zig:378",
+    "src/vsr/replica.zig:5453",
+    "src/vsr/replica.zig:6610",
+    "src/vsr.zig:1463"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Clients of two releases may use one cluster, as docs/operating/upgrading.md allows, so one log has entries of both.",
+    "The AOF is in use, which needs --experimental.",
+    "`aof recover` has no option to select entries by release and does not check that the cluster is new.",
+    "The panic at start needs that no checkpoint covers the second registration: seen with 2 and 100 following requests, not with 1500."
+  ],
+  "dependencies": [
+    {"root": "source", "path": "src/aof.zig", "start": "        pub const ReplayClient = struct {", "end": "            /// If a message should be replayed when recovering the AOF. This allows skipping over"},
+    {"root": "source", "path": "src/vsr/client.zig", "start": "        pub fn register(self: *Client, callback: Request.RegisterCallback, user_data: u128) void {", "end": "        /// Acquires a message from the message bus."},
+    {"root": "source", "path": "src/vsr.zig", "start": "    pub fn verify(headers: ViewChangeHeadersSlice) void {", "end": "    const ViewRange = struct {"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn ignore_request_message_duplicate(self: *Replica, message: *const Message.Request) bool {", "end": "        fn on_request_repeat_reply("},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "            assert(self.state_machine.commit_timestamp < prepare.header.timestamp or", "end": "            // Synchronously record this request in our AOF. This can be used for disaster recovery"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "                    // When running in AOF recovery mode, the client must pass explicit timestamps.", "end": "                .request = request_header.request,"},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn update_view_headers(self: *Replica) void {", "end": "        // The range of ops that we can include in view_headers, capacity permitting."},
+    {"root": "source", "path": "src/vsr/replica.zig", "start": "        fn update_join_view_headers(self: *Replica) void {", "end": "        /// Transition from \"not syncing\" to \"syncing\"."}
+  ],
+  "evidence": [
+    "confirmation/CR-D-30/investigation.md",
+    "repro/test_bugCR-D-30_aof_recover_two_releases.py",
+    "confirmation/CR-D-30/logs/full_run.log",
+    "confirmation/CR-D-30/logs/disk_run.log",
+    "confirmation/CR-D-30/logs/replica_guard.log",
+    "confirmation/CR-D-30/logs/replica_guard.patch",
+    "confirmation/CR-D-30/logs/tool_release.patch"
+  ]
+}

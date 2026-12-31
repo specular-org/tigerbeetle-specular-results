@@ -1,0 +1,86 @@
+{
+  "id": "MC-6",
+  "title": "`tigerbeetle recover` can rebuild a replica below a view that the lost one has voted in, so an acknowledged transfer can disappear",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "`recover` gives the new data file the view of its client plus 2. That covers a vote for the next view only. A would-be primary that lags behind a checkpoint gives up its view and votes for a view that is up to replica_count - 1 later, so the lost replica may have voted for a later view than the rebuilt one starts in.",
+  "trigger": "In a cluster of 5 or 6, a lagging would-be primary forfeits a view change, votes for the next view of the old primary and then loses its disk. The old primary stays cut off with that vote while the operator runs `tigerbeetle recover` and `tigerbeetle start`. The rebuilt replica acknowledges an operation in the lower view; then the old primary reaches the replicas that do not have the operation.",
+  "consequence": "The old primary counts the vote of the lost replica, starts its view with one vote less than a quorum and without the operation. A transfer that the client has an acknowledgement for is gone on all replicas; its id can be created again. Replicas that know that it was committed stop with a failed assertion, the session of the client hangs.",
+  "sites": [
+    "src/vsr/replica_reformat.zig:client_request_callback",
+    "src/vsr/replica.zig:on_join_view",
+    "src/vsr/replica.zig:primary_receive_join_view"
+  ],
+  "actions": [
+    "Recover",
+    "JumpView",
+    "OnJoinViewQuorum"
+  ],
+  "invariants": [
+    "CommittedOpSurvives"
+  ],
+  "premises": [
+    "Replicas can be cut off from each other for longer than an operator needs to rebuild a replica; at most two of five replicas are unavailable at any time.",
+    "`recover` is allowed while one other replica is cut off: it only requires a view-change quorum (docs/operating/recovering.md, PR 2996).",
+    "The primary of the later view keeps the old vote in memory: it is neither restarted nor able to form a quorum before the rebuilt replica has acknowledged the operation.",
+    "Not reachable with 3 replicas, where a lost vote is at most one view ahead of the cluster."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica_reformat.zig"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            // A lagging potential primary may forfeit the view change to allow a more up-to-date",
+      "end": "                self.transition_to_view_change_status(next_view);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn primary_receive_join_view(",
+      "end": "        fn count_message_and_receive_quorum_exactly_once("
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn transition_to_view_change_status(self: *Replica, view_new_min: u32) void {",
+      "end": "                    break :view view_new_min + 1;"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "            // Uncommitted ops may not survive a view change, but never truncate committed ops.",
+      "end": "                assert(op >= @max(commit_max, self.commit_max));"
+    },
+    {
+      "root": "source",
+      "path": "docs/operating/recovering.md"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_disk_loss_committed.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-6/investigation.md",
+    "repro/test_bugMC-6_recover_forgotten_vote.py",
+    "confirmation/MC-6/tools/trial.sh",
+    "confirmation/MC-6/run/final/SHA256",
+    "confirmation/MC-6/run/final/SUMMARY",
+    "confirmation/MC-6/run/final/n5_heal_1.txt",
+    "confirmation/MC-6/run/final/n5_heal_1.views_and_stops",
+    "confirmation/MC-6/run/final/n5_crash_1.txt",
+    "confirmation/MC-6/run/final/n5_heal_disk_1.txt",
+    "confirmation/MC-6/run/final/n5_crash_disk_1.txt",
+    "confirmation/MC-6/run/final/n6_heal_1.txt",
+    "confirmation/MC-6/run/final/n6_crash_1.txt",
+    "confirmation/MC-6/run/final/n5_crash_restart_1.txt",
+    "confirmation/MC-6/run/final/n5_crash_later-view_1.txt",
+    "confirmation/MC-6/run/final/n6_crash_restart_1.txt",
+    "confirmation/MC-6/run/final/n6_heal_later-view_1.txt",
+    "confirmation/MC-6/run/final/n5_plain_1.txt",
+    "confirmation/MC-6/tools/ce_timeline.txt"
+  ]
+}

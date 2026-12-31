@@ -1,0 +1,95 @@
+{
+  "id": "CR-D-17",
+  "title": "A healthy idle primary steps down 10 s after it dropped a request, although its clock has synchronized since",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "on_request starts primary_abdicate_timeout when it drops a request because the clock is not synchronized. Only a prepare that reaches its quorum or a view change stops the timer. When the clock synchronizes and no prepare follows, on_primary_abdicate_timeout sets primary_abdicating without checking whether there still is a reason.",
+  "trigger": "A client sends a request in the first second after a primary was elected on restart and gives up; the clock synchronizes; no prepare reaches its quorum until 10 s after the dropped request.",
+  "consequence": "The healthy primary stops its heartbeats and the backups change the view. If the next replica in line is down, the cluster has no primary for 5 s: a client waited 4.0 to 6.3 s instead of 0.6 to 1.0 s. With all replicas up the interruption was about 1 ms on localhost. The cluster recovers by itself.",
+  "sites": [
+    "src/vsr/replica.zig:on_request",
+    "src/vsr/replica.zig:on_primary_abdicate_timeout"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "No prepare reaches its quorum between the dropped request and the timeout: no request of any client is served, and no pulse or upgrade is due. A client that retries until it is served stops the timer.",
+    "No request reaches the primary before the backups miss its heartbeats, about 1.2 to 1.5 s after the abdication.",
+    "Enough backups are up for a view-change quorum without the primary, which does not vote: 2 of 3 replicas, 4 of 6.",
+    "The outage of 5 s needs the next replica in line to be down; measured with 6 replicas, one of them down."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn tick_normal_heartbeat_fault(self: *Replica) void {",
+      "end": "        /// Called by the MessageBus to deliver a message to the replica."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_request(self: *Replica, message: *Message.Request) void {",
+      "end": "        /// Replication is simple, with a single code path for the primary and backups."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_prepare_ok(self: *Replica, message: *Message.PrepareOk) void {",
+      "end": "        fn on_reply(self: *Replica, message: *Message.Reply) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_exit_view(self: *Replica, message: *Message.ExitView) void {",
+      "end": "        /// JV serves two purposes:"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_primary_abdicate_timeout(self: *Replica) void {",
+      "end": "        fn on_commit_message_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_pulse_timeout(self: *Replica) void {",
+      "end": "        fn on_upgrade_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn transition_to_view_change_status(self: *Replica, view_new_min: u32) void {",
+      "end": "        fn update_join_view_headers(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn send_commit(self: *Replica, now: Instant) void {",
+      "end": "        fn pulse_enabled(self: *const Replica) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/clock.zig",
+      "start": "pub fn realtime_synchronized(self: *Clock) ?i64 {",
+      "end": "pub fn round_trip_time_median_ns(self: *const Clock) ?u64 {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/clock.zig",
+      "start": "pub fn tick(self: *Clock) void {",
+      "end": "/// Estimates the asymmetric delay for a sample compared to the previous window, according to"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/clock.zig",
+      "start": "fn synchronize(self: *Clock) void {",
+      "end": "fn after_synchronization(self: *Clock) void {"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-17/investigation.md",
+    "repro/test_bugCR-D-17_idle_primary_abdicates.py",
+    "confirmation/CR-D-17/logs/run4.txt",
+    "confirmation/CR-D-17/logs/run3.txt"
+  ]
+}

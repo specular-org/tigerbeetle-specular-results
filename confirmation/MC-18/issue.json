@@ -1,0 +1,92 @@
+{
+  "id": "MC-18",
+  "title": "Upgrade starts without a stopped replica that has the old binary again, and that replica then cannot start",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "The primary keeps the release list of each replica's last ping in upgrade_targets. An entry has no age and is only replaced by the next ping of the same replica. on_upgrade_timeout counts every entry, so a replica that stopped after the ping still counts towards quorums().upgrade, which is replica_count.",
+  "trigger": "A backup gets the new binary and advertises it, stops, and gets the old binary back. The other replicas get the new binary while it is down, or before its first ping about one second after it runs again.",
+  "consequence": "The cluster upgrades without that replica. Every later start of it with the old binary ends with 'panic: release not available'. Three replicas: no reply to clients once one more replica is down. Two replicas: no reply to clients at all, and the other replica cannot go back to the old release. It ends only when the new binary is installed on the replica; no data loss was observed.",
+  "sites": [
+    "src/vsr/replica.zig:on_upgrade_timeout",
+    "src/vsr/replica.zig:on_ping",
+    "src/multiversion.zig:replica_release_execute"
+  ],
+  "actions": [],
+  "invariants": [
+    "UpgradeQuorumCurrent"
+  ],
+  "premises": [
+    "upgrade_targets has two writers only: its initializer and on_ping. No timeout, view change, checkpoint or disconnect clears an entry; a restart of the counting replica's own process does.",
+    "The counting primary keeps running while it gets the new binary (the documented mv procedure). Where each replica restarts to get the binary (Docker, Kubernetes), the counting replica must have restarted before the rolled back replica advertised the new release.",
+    "While a process runs, what it advertised stays executable (error.NotSuperset guard and memfd copy in src/multiversion.zig). Only a restart with an older binary breaks this.",
+    "A replica that stops but keeps the new binary is counted as well, but catches up by itself (4 of 4 runs).",
+    "The three-replica cluster keeps serving with the two upgraded replicas until one more fails.",
+    "The conclusion rests on runs of the real binaries. On the model side only the output of the counterexample is recorded as a dependency; the definition of UpgradeQuorumCurrent and the configuration were not opened during confirmation, so compare them before reusing this record."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        /// The latest release list from every other replica. (Constructed from pings.)",
+      "end": "        upgrade_targets: [constants.replicas_max]?struct {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_ping(self: *Replica, message: *const Message.Ping) void {",
+      "end": "        fn on_pong(self: *Replica, message: *const Message.Pong) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_ping_timeout(self: *Replica) void {",
+      "end": "        fn on_prepare_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_upgrade_timeout(self: *Replica) void {",
+      "end": "        fn on_commit_stall_timeout(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn execute_op_upgrade(",
+      "end": "        fn client_table_entry_create(self: *Replica, reply: *Message.Reply) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn release_transition(self: *Replica, source: SourceLocation) void {",
+      "end": "        fn release_for_next_checkpoint(self: *const Replica) ?vsr.Release {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr.zig",
+      "start": "    // However, we farther require that all replicas can upgrade. In most cases, not upgrading all",
+      "end": "    const quorum_upgrade = replica_count;"
+    },
+    {
+      "root": "source",
+      "path": "src/multiversion.zig",
+      "start": "    fn replica_release_execute(self: *MultiversionOS, release: Release) noreturn {",
+      "end": "            @panic(\"release not available\");"
+    },
+    {
+      "root": "work",
+      "path": "spec/output/MC_hunt_upgrade.find_D22.bfs1.out"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-18/investigation.md",
+    "confirmation/MC-18/reproduction.md",
+    "confirmation/MC-18/fix.patch",
+    "confirmation/MC-18/logs/tally.txt",
+    "confirmation/MC-18/logs/final-official/output.txt",
+    "confirmation/MC-18/logs/final-official-client60/output.txt",
+    "confirmation/MC-18/logs/official-running/output.txt",
+    "confirmation/MC-18/logs/head/output.txt",
+    "confirmation/MC-18/logs/fix/output.txt",
+    "repro/test_bugMC-18_upgrade_counts_stopped_replica.py"
+  ]
+}

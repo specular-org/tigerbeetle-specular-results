@@ -1,0 +1,78 @@
+{
+  "id": "CR-D-25",
+  "title": "Replica with a smaller --limit-storage panics when a peer requests a block beyond that limit",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "Grid.read_block evaluates maybe(free_set.is_free(address)) for block requests from peers. is_free indexes a bit set that is sized by the local --limit-storage, and neither it nor on_get_blocks checks that the requested address fits.",
+  "trigger": "A replica that runs with a smaller --limit-storage than its peers is still catching up when a state syncing peer requests a block whose address lies beyond the capacity of its free set.",
+  "consequence": "The replica process aborts with 'panic: reached unreachable code' and no hint about the limit. Under a supervisor it aborts again after each restart until the peer has finished syncing, and it cannot vote for a new primary meanwhile.",
+  "sites": [
+    "src/vsr/grid.zig:read_block",
+    "src/vsr/free_set.zig:is_free",
+    "src/vsr/replica.zig:on_get_blocks"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "Replicas may run with different --limit-storage values. The option is experimental and set per replica; nothing in the documentation or the code requires equal values.",
+    "Block requests go to a random peer, without regard to its storage limit or its progress.",
+    "Release builds keep assertions enabled (ReleaseSafe).",
+    "Block requests beyond the end of the data file are meant to be ignored: the storage layer returns zeros and the checksum check rejects the block.",
+    "The replica's own limit checks (exit codes 4 and 5) stop it later and with an error that names the option, so they do not mask the panic."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_get_blocks(self: *Replica, message: *const Message.GetBlocks) void {",
+      "end": "        fn on_block(self: *Replica, message: *const Message.Block) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/grid.zig",
+      "start": "        pub fn read_block(",
+      "end": "        fn read_block_tick_callback(next_tick: *Storage.NextTick) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/free_set.zig",
+      "start": "    pub fn is_free(set: FreeSet, address: u64) bool {",
+      "end": "    pub fn is_released(set: *const FreeSet, address: u64) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/free_set.zig",
+      "start": "    pub fn block_count_max(grid_size_limit: usize) usize {",
+      "end": "    /// Returns the maximum number of bytes needed for encoding the acquired/released bitset."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/repair_budget.zig",
+      "start": "    pub fn next_destination(budget: *RepairBudgetGrid, prng: *stdx.PRNG) ?u8 {",
+      "end": "    pub fn budget_available(budget: *const RepairBudgetGrid, replica_index: u8) u32 {"
+    },
+    {
+      "root": "source",
+      "path": "src/storage.zig",
+      "start": "            // - Another replica requested a block, but we are lagging far behind, and the block",
+      "end": "            if (bytes_read == 0) {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/fault_detector.zig"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-25/investigation.md",
+    "repro/test_bugCR-D-25_out_of_range_block_request.py",
+    "confirmation/CR-D-25/logs/default.out",
+    "confirmation/CR-D-25/logs/others.out",
+    "confirmation/CR-D-25/logs/final.out",
+    "confirmation/CR-D-25/logs/final-c.out",
+    "confirmation/CR-D-25/logs/in-range.out",
+    "confirmation/CR-D-25/logs/default/bug-0/r0-back.log",
+    "confirmation/CR-D-25/logs/final-d/bug-0/r0-back.log",
+    "confirmation/CR-D-25/logs/final/equal-limit-0/r0-back.log",
+    "confirmation/CR-D-25/search/regex_recheck.txt"
+  ]
+}

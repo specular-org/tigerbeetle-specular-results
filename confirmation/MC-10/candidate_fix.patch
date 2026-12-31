@@ -1,0 +1,22 @@
+--- a/src/vsr/replica.zig
++++ b/src/vsr/replica.zig
+@@ -10873,6 +10873,19 @@
+             if (self.grid_repair_tables.executing() == 0) {
+                 assert(self.sync_tables.?.next(&self.state_machine.forest) == null);
+ 
++                // The free set, client sessions and manifest blocks of the checkpoint can be used as soon
++                // as we receive them, so they may still be on their way to our disk. Until they are
++                // written, don't acknowledge ops which claim that we have the checkpoint.
++                // (We are called again when a block is written: see `grid_repair_block_callback()`.)
++                if (self.grid.blocks_missing.enqueued_blocks_repair >
++                    self.grid.blocks_missing.enqueued_blocks_repair_scrub)
++                {
++                    log.debug("{f}: sync_enqueue_tables: waiting for checkpoint blocks", .{
++                        self.log_prefix(),
++                    });
++                    return;
++                }
++
+                 log.info("{f}: sync_enqueue_tables: all tables synced (commit={}..{}/{})", .{
+                     self.log_prefix(),
+                     sync_op_min,

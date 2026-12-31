@@ -1,0 +1,125 @@
+diff --git a/src/vsr/journal.zig b/src/vsr/journal.zig
+index cdda3495d..ad6823e35 100644
+--- a/src/vsr/journal.zig
++++ b/src/vsr/journal.zig
+@@ -1264,6 +1264,25 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+                     .op_checkpoint = replica.op_checkpoint(),
+                 });
+ 
++                // Refine case @O: The header and the prepare have the same op but different views,
++                // so comparing them can't tell which one is newer. But `log_view` is durable. If
++                // only the prepare can belong to it, then the header is left over from an older
++                // view: we crashed after writing the prepare, but before writing its header.
++                // Without this, a crash alone (no storage fault) could leave us in
++                // status=recovering_head, unable to participate in a view change.
++                if (cases[index].decision(replica.solo()) == .vsr and
++                    header != null and header.?.operation != .reserved and
++                    prepare != null and prepare.?.operation != .reserved and
++                    header.?.op == prepare.?.op and header.?.view != prepare.?.view)
++                {
++                    const view_range = view_headers.view_for_op(prepare.?.op, log_view);
++                    if (view_range.contains(prepare.?.view) and
++                        header.?.view < view_range.min)
++                    {
++                        cases[index] = &case_fix_outdated_header;
++                    }
++                }
++
+                 // `prepare_checksums` improves the availability of `get_prepare` by being more
+                 // flexible than `headers` regarding the prepares it references. It may hold a
+                 // prepare whose redundant header is broken, as long as the prepare itself is valid.
+@@ -1340,6 +1359,18 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+             journal.recover_fix();
+         }
+ 
++        /// Whether the header is left over from an older view than the durable log_view allows for
++        /// its op: a view change truncated it, but its slot was not (completely) overwritten yet.
++        fn header_outdated(journal: *const Journal, header: *const Header.Prepare) bool {
++            const replica: *const Replica = @alignCast(@fieldParentPtr("journal", journal));
++            const log_view = replica.superblock.working.vsr_state.log_view;
++            const view_headers = replica.superblock.working.view_headers();
++
++            assert(journal.status == .recovering);
++            assert(header.operation != .reserved);
++            return header.view < view_headers.view_for_op(header.op, log_view).min;
++        }
++
+         /// Returns the slots that are safe to truncate.
+         ///
+         /// The goal of this function is to identify all prepares that were torn while being
+@@ -1352,7 +1383,8 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+         /// * for certainty of op_max, there must be no faults between (op_max, op_prepare_max]
+         ///   other than "torn prepares", which manifest as:
+         ///   - the redundant header is valid,
+-        ///   - the redundant header's op is at least a log cycle behind,
++        ///   - the redundant header's op is at least a log cycle behind, or the redundant header is
++        ///     outdated, i.e. left over from an older view (see header_outdated()),
+         ///   - the prepare is corrupt
+         /// * faults may exist outside of (op_max, op_prepare_max]. They have no bearing on the
+         ///   certainty of op_max as they lie between (op_checkpoint, op_max].
+@@ -1366,10 +1398,21 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+             assert(journal.dirty.count == slot_count);
+             assert(journal.faulty.count == slot_count);
+ 
+-            const op_max = @max(
+-                op_maximum_headers_untrusted(replica.cluster, journal.headers_redundant),
+-                op_maximum_headers_untrusted(replica.cluster, journal.headers),
+-            );
++            // Skip outdated headers: a view change truncated them, so they can't be our head.
++            var op_max: u64 = 0;
++            for ([_][]const Header.Prepare{
++                journal.headers_redundant,
++                journal.headers,
++            }) |headers_untrusted| {
++                for (headers_untrusted, 0..) |*header_untrusted, index| {
++                    const slot = Slot{ .index = index };
++                    if (header_ok(replica.cluster, slot, header_untrusted)) |header| {
++                        if (header.operation != .reserved and !journal.header_outdated(&header)) {
++                            op_max = @max(op_max, header.op);
++                        }
++                    }
++                }
++            }
+ 
+             const op_checkpoint = replica.op_checkpoint();
+             const op_prepare_max = replica.op_prepare_max();
+@@ -1458,10 +1501,12 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+                         //    valid prepare could be faulty due to a misdirected read/write.
+                         if (header_prepare_untrusted.valid_checksum()) return .{};
+ 
+-                        // Header is valid and from a previous wrap.
++                        // Header is valid and from a previous wrap or an older view.
+                         assert(header_redundant_ok != null);
+-                        assert(header_redundant_ok.?.op < op_max);
+-                        assert(header_redundant_ok.?.op <= op_checkpoint);
++                        if (!journal.header_outdated(&header_redundant_ok.?)) {
++                            assert(header_redundant_ok.?.op < op_max);
++                            assert(header_redundant_ok.?.op <= op_checkpoint);
++                        }
+ 
+                         assert(!header_prepare_untrusted.valid_checksum());
+                         assert(!journal.prepare_inhabited[index]);
+@@ -2295,6 +2340,9 @@ pub fn JournalType(comptime Replica: type, comptime Storage: type) type {
+ ///   view=4 header. The view=2 header is left behind from view=2 or view=3.
+ ///   (This last case is the most likely.)
+ ///
++/// `recover_slots()` refines this case: if only the prepare can belong to the durable `log_view`,
++/// then the header is outdated and the decision is `fix`.
++///
+ ///
+ /// @P:
+ /// The redundant header matches the message's header.
+@@ -2343,6 +2391,13 @@ const recovery_cases = table: {
+     };
+ };
+ 
++const case_fix_outdated_header = Case{
++    .label = "@FixOutdatedHeader",
++    .decision_multiple = .fix,
++    .decision_single = .fix,
++    .pattern = undefined,
++};
++
+ const case_cut_torn = Case{
+     .label = "@TruncateTorn",
+     .decision_multiple = .cut_torn,

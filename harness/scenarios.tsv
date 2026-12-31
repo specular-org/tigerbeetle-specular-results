@@ -1,0 +1,80 @@
+# trace	releases	exit	text in the log	test
+recovery_corrupt_right_of_head	1	0	-	Cluster: recovery: WAL prepare corruption (R=3, corrupt right of head)
+recovery_corrupt_left_of_head	1	0	-	Cluster: recovery: WAL prepare corruption (R=3, corrupt left of head, 3/3 corrupt)
+recovery_corrupt_root	1	0	-	Cluster: recovery: WAL prepare corruption (R=3, corrupt root)
+recovery_corrupt_checkpoint_to_head	1	0	-	Cluster: recovery: WAL prepare corruption (R=3, corrupt checkpoint…head)
+recovery_head_outdated_view	1	0	-	Cluster: recovery: recovering_head, outdated View
+recovery_reformat	1	0	-	Cluster: recovery: reformat unrecoverable replica
+recovery_reformat_too_many_faults	1	0	-	Cluster: recovery: reformat unrecoverable replica: too many faults
+network_isolate_backup	1	0	-	Cluster: network: partition 2-1 (isolate backup, symmetric)
+network_isolate_backup_send_only	1	0	-	Cluster: network: partition 2-1 (isolate backup, asymmetric, send-only)
+network_isolate_backup_receive_only	1	0	-	Cluster: network: partition 2-1 (isolate backup, asymmetric, receive-only)
+network_isolate_primary	1	0	-	Cluster: network: partition 1-2 (isolate primary, symmetric)
+network_isolate_primary_send_only	1	0	-	Cluster: network: partition 1-2 (isolate primary, asymmetric, send-only)
+network_isolate_primary_receive_only	1	0	-	Cluster: network: partition 1-2 (isolate primary, asymmetric, receive-only)
+network_primary_all_send_only	1	0	-	Cluster: network: partition primary-all (isolate primary, asymmetric, send-only)
+network_client_primary	1	0	-	Cluster: network: partition client-primary (symmetric)
+network_client_primary_drop_requests	1	0	-	Cluster: network: partition client-primary (asymmetric, drop requests)
+network_client_primary_drop_replies	1	0	-	Cluster: network: partition client-primary (asymmetric, drop replies)
+network_flexible_quorum	1	0	-	Cluster: network: partition flexible quorum
+network_primary_no_clock	1	0	-	Cluster: network: primary no clock sync
+repair_fast_forward_checkpoint	1	0	-	Cluster: repair: partition 2-1, then backup fast-forward 1 checkpoint
+repair_new_primary_lagging_forfeit	1	0	-	Cluster: repair: view-change, new-primary lagging behind checkpoint, forfeit
+repair_corrupt_committed_op	1	0	-	Cluster: repair: crash, corrupt committed pipeline op, repair it, view-change; dont nack
+repair_corrupt_reply	1	0	-	Cluster: repair: corrupt reply
+repair_ack_committed_prepare	1	0	-	Cluster: repair: ack committed prepare
+repair_primary_checkpoint_backup_crash	1	0	-	Cluster: repair: primary checkpoint, backup crash before checkpoint, primary prepare
+repair_two_replicas_backup_lags	1	0	-	Cluster: repair: R=2 (primary checkpoints, but backup lags behind)
+view_change_faulty_header	1	0	-	Cluster: view-change: JV, 1+1/2 faulty header stall, 2+1/3 faulty header succeed
+view_change_faulty_header_stall	1	0	-	Cluster: view-change: JV, 2/3 faulty header stall
+view_change_duel	1	0	-	Cluster: view-change: duel of the primaries
+view_change_lagging_checkpoint	1	0	-	Cluster: view_change: lagging replica advances checkpoint during view change
+view_change_dirty_log	1	0	-	Cluster: view-change: primary with dirty log
+view_change_nack_older_view	1	0	-	Cluster: view-change: nack older view
+view_change_higher_view_partitioned	1	0	-	Cluster: partitioned replica with higher view cannot lock out client
+sync_partition_lag	1	0	-	Cluster: sync: partition, lag, sync (transition from idle)
+sync_four_replicas	1	0	-	Cluster: sync: R=4, 2/4 ahead + idle, 2/4 lagging, sync
+sync_view_change	1	0	-	Cluster: sync: view-change with lagging replica
+sync_slightly_lagging	1	0	-	Cluster: sync: slightly lagging replica
+sync_view_from_durable_checkpoint	1	0	-	Cluster: sync: using View from durable checkpoint
+sync_flush_pending	1	0	-	Cluster: sync: checkpoint flush pending when View arrives
+sync_checkpoint_newer_view	1	0	-	Cluster: sync: checkpoint from a newer view
+prepare_beyond_trigger	1	0	-	Cluster: prepare beyond checkpoint trigger
+upgrade_near_trigger	2	0	-	Cluster: upgrade: operation=upgrade near trigger-minus-bar
+upgrade_state_sync	2	0	-	Cluster: upgrade: state-sync to new release
+eviction_release_too_high	2	0	-	Cluster: eviction: client_release_too_high
+eviction_no_session_request	1	0	-	Cluster: eviction: no_session via request
+eviction_no_session_ping	1	0	-	Cluster: eviction: no_session via ping
+eviction_session_too_low	1	0	-	Cluster: eviction: session_too_low
+# Directed scenarios of src/tla_scenarios.zig
+view_change_missing_headers	1	0	-	TLA: view-change: new primary lacks headers
+view_change_outdated_prepare	1	0	-	TLA: view-change: outdated prepare write ends
+view_change_outdated_header	1	0	-	TLA: view-change: outdated header write ends
+view_change_not_durable	1	0	-	TLA: view-change: view not durable yet
+wal_header_fixed	1	0	-	TLA: recovery: crash between prepare and header write, header fixed
+wal_lost_write	1	0	-	TLA: recovery: prepare write lost, slot clean after the second restart
+wal_torn_newest	1	0	-	TLA: recovery: power loss, newest op torn, neighbour header written
+wal_torn_below_intact	1	0	-	TLA: recovery: power loss, op torn below an intact one
+wal_torn_recognized	1	0	-	TLA: recovery: power loss, torn op recognized
+wal_torn_at_limit	1	0	-	TLA: recovery: torn op at the limit of the log
+wal_older_op	1	0	-	TLA: recovery: older op in the slot
+wal_past_checkpoint	1	0	-	TLA: recovery: prepares past the checkpoint
+wal_two_views	1	0	-	TLA: recovery: op prepared in two views, crash between its writes
+wal_old_view	1	0	-	TLA: recovery: op of an old view on the disk
+recover_old_vote	1	0	-	TLA: recover: old vote of the lost replica completes a quorum
+reply_unreadable	1	0	-	TLA: replies: primary cannot read a stored reply
+sync_reply_lost	1	0	-	TLA: sync: acknowledged without the replies, reply lost
+sync_lowest_reply	1	0	-	TLA: sync: lowest missing reply unobtainable
+sync_reply_write	1	134	read_reply_sync	TLA: sync: reply write in flight across the sync
+sync_blocks_pending	1	0	-	TLA: sync: acknowledged before the checkpoint blocks are on the disk
+sync_table_missing	1	0	-	TLA: sync: missing table stops the commit, sync to the next checkpoint
+evict_live_session	1	0	-	TLA: eviction: stale primary does not know the session
+evict_prepared_request	1	0	-	TLA: eviction: session evicted while its request is prepared
+evict_new_release	2	0	-	TLA: eviction: stale primary has an older release
+abdicate_idle	1	0	-	TLA: abdication: request dropped before the clock synchronized
+primary_disk_hangs	1	0	-	TLA: abdication: disk of the primary hangs
+get_view_link_lost	1	0	-	TLA: get_view: recovering_head without a link to the primary
+stale_prepare_heartbeat	1	0	-	TLA: heartbeat: prepare of a stale primary
+upgrade_stale_vote	2	0	-	TLA: upgrade: vote of a stopped replica counts
+pulse_clock_ahead	1	0	-	TLA: pulse: clock of the primary is ahead
+pulse_keeps_primary	1	0	-	TLA: pulse: transfers expire while the primary has no clock

@@ -1,0 +1,111 @@
+{
+  "id": "MC-17",
+  "title": "Cluster goes down when the primary crashes while a backup in recovering_head has no link to that primary",
+  "status": "REPRODUCED",
+  "source": "model-checking",
+  "cause": "A replica in recovering_head sends get_view only to the primary of the view (jump_view), and a backup neither answers nor passes on a get_view (ignore_repair_message). Without a link to the primary the replica stays in recovering_head, where it ignores exit_view and join_view, so it cannot help to elect the next primary.",
+  "trigger": "A backup restarts with an uncertain newest op (a prepare torn by a crash in the first 1024 ops of the cluster, or a bad sector at or after the head of its log) while only its link to the primary is down. Then the primary crashes.",
+  "consequence": "No view change. With 2 of 3 (or 4 of 6) replicas running and connected, client requests get no answer until the crashed primary is started again with its data file. Healing the link, restarting the survivors and `tigerbeetle recover` for the primary do not help.",
+  "sites": [
+    "src/vsr/replica.zig:jump_view",
+    "src/vsr/replica.zig:ignore_repair_message",
+    "src/vsr/replica.zig:on_get_view",
+    "src/vsr/replica.zig:ignore_exit_view_message"
+  ],
+  "actions": [
+    "MCScheduled",
+    "MCCrash",
+    "MCClientSend",
+    "LiveSendExitView"
+  ],
+  "invariants": [
+    "PrimaryServesOrSteps"
+  ],
+  "premises": [
+    "At least 3 replicas. The number of running, connected replicas equals the view-change quorum, so the vote of the replica in recovering_head is needed.",
+    "The documented fault model includes bad sectors and torn writes in the log, crashes, and broken links between single replicas.",
+    "The link between the backup and the primary stays down from the restart of the backup until the crash of the primary. All other links work.",
+    "The message bus sends only over the direct connection between two replicas; nothing routes around a broken link.",
+    "torn_prepares() does not truncate a torn prepare if the redundant header is still `reserved`, which holds for every slot in the first 1024 ops. On tmpfs SIGKILL tears such a write; with O_DIRECT on a disk it did not (0 of 13), so there it takes a crash of the machine.",
+    "A backup must not answer get_view from its own log: the replica may have acknowledged an op that only it and the primary have."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn jump_view(self: *Replica, header: *const Header) void {",
+      "end": "        // Criteria for caching:"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_view(self: *Replica, message: *Message.View) void {",
+      "end": "                        \"{f}: on_view: ignoring (recovering_head, nonce mismatch)\","
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_get_view(",
+      "end": "            self.send_message_to_replica(message.header.replica, view_message);"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn on_exit_view(self: *Replica, message: *Message.ExitView) void {",
+      "end": "        /// JV serves two purposes:"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_repair_message(self: *Replica, message: *const Message) bool {",
+      "end": "        fn ignore_repair_message_during_view_change(self: *Replica, message: *const Message) bool {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn ignore_exit_view_message(",
+      "end": "        /// Returns the index into the configuration of the primary for a given view."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn op_head_certain(self: *const Replica) bool {",
+      "end": "        /// The op of the highest checkpointed prepare."
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/replica.zig",
+      "start": "        fn transition_to_recovering_head_from_recovering_status(self: *Replica) void {",
+      "end": "        fn transition_to_normal_from_recovering_status(self: *Replica) void {"
+    },
+    {
+      "root": "source",
+      "path": "src/vsr/journal.zig",
+      "start": "        fn torn_prepares(",
+      "end": "            return torn_slots;"
+    },
+    {
+      "root": "work",
+      "path": "spec/base.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/Schedules.tla"
+    },
+    {
+      "root": "work",
+      "path": "spec/MC_hunt_time_pulse_link_live.cfg"
+    }
+  ],
+  "evidence": [
+    "confirmation/MC-17/investigation.md",
+    "confirmation/MC-17/logs/run.txt",
+    "confirmation/MC-17/logs/torn-write/README.txt",
+    "repro/test_bugMC-17_recovering_head_primary_link.py",
+    "spec/output/MC_hunt_time_pulse_link_live.bfs1.out"
+  ]
+}

@@ -1,0 +1,25 @@
+--- a/src/clients/c/tb_client/context.zig
++++ b/src/clients/c/tb_client/context.zig
+@@ -386,7 +386,21 @@
+ 
+             log.debug("{}: init: initializing signal", .{context.client_id});
+             try context.signal.init(&context.io, Context.signal_notify_callback);
+-            errdefer context.signal.deinit();
++            errdefer {
++                // `Signal.deinit()` requires the listener to have completed. The IO thread isn't
++                // running, so process the shutdown notification here.
++                context.signal.stop();
++                while (context.signal.status() != .shutdown_completed) {
++                    context.io.run_for_ns(constants.tick_ms * std.time.ns_per_ms) catch |err| {
++                        log.err("{}: IO.run() failed: {s}", .{
++                            context.client_id,
++                            @errorName(err),
++                        });
++                        @panic("IO.run() failed");
++                    };
++                }
++                context.signal.deinit();
++            }
+ 
+             context.request_timer = context.client.time.monotonic();
+             context.client.register(client_register_callback, @intFromPtr(context));

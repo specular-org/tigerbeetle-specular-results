@@ -1,0 +1,35 @@
+{
+  "id": "CR-D-56",
+  "title": "macOS: a replica aborts when the StatsD host it sends metrics to is offline",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "IO.send in src/stdx/io/darwin.zig maps error.NetworkUnreachable from posix.sendto to unreachable. posix.zig returns that error for EHOSTUNREACH and ENETUNREACH, which macOS returns from send() on a connected UDP socket once ARP for the destination has failed.",
+  "trigger": "A macOS replica runs with --statsd=IP:Port where IP is a host on the local network that is powered off, or goes offline while the replica is running.",
+  "consequence": "The replica panics with 'attempt to unwrap error: NetworkUnreachable' and exits with SIGABRT (status 134). Clients get ConnectionRefused. It aborts again after each restart while the host stays offline.",
+  "sites": ["src/stdx/io/darwin.zig:726", "src/trace/statsd.zig:325"],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "macOS only: the Linux IO.send passes unknown send errors to the callback.",
+    "--statsd points to a non-loopback address. The documented 127.0.0.1:8125 only yields ECONNREFUSED, which is handled.",
+    "Release builds are ReleaseSafe, so unreachable panics.",
+    "Run on the XNU kernel xnu-12377.121.6 (Darwin 25.5.0) in QEMU with the PureDarwin userland, not on Apple hardware.",
+    "TCP sockets (message bus, CDC) were not observed to return an error that reaches one of the unreachable arms."
+  ],
+  "dependencies": [
+    {"root": "source", "path": "src/stdx/io/darwin.zig", "start": "    pub const SendError = error{ConnectionRefused} || posix.SendError;", "end": "    pub fn send_now(_: *IO, _: socket_t, _: []const u8) ?usize {"},
+    {"root": "source", "path": "src/stdx/posix.zig", "start": "pub fn sendto(", "end": "pub const KQueueError = error{"},
+    {"root": "source", "path": "src/trace/statsd.zig", "start": "    pub fn init_udp(", "end": "    pub fn deinit(self: *StatsD, allocator: std.mem.Allocator) void {"},
+    {"root": "source", "path": "src/trace/statsd.zig", "start": "    fn emit_buffer(self: *StatsD, send_completion: *IO.Completion, send_buffer: []const u8) void {", "end": "const TimingStat = enum { min, max, avg, sum, count };"}
+  ],
+  "evidence": [
+    "repro/test_bugCR-D-56_statsd_host_offline_abort.py",
+    "repro/test_bugCR-D-56_statsd_host_offline_abort.log",
+    "confirmation/CR-D-56/investigation.md",
+    "confirmation/CR-D-56/logs/run1.txt",
+    "confirmation/CR-D-56/logs/manual_session.txt",
+    "confirmation/CR-D-56/logs/kernel_probes.txt",
+    "confirmation/CR-D-56/harness/PREPARE.md",
+    "confirmation/CR-D-56/suggested-fix.patch"
+  ]
+}

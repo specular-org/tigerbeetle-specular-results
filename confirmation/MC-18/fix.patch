@@ -1,0 +1,44 @@
+diff --git a/src/vsr/replica.zig b/src/vsr/replica.zig
+index 93b60b8cb..94e9599f5 100644
+--- a/src/vsr/replica.zig
++++ b/src/vsr/replica.zig
+@@ -379,9 +379,12 @@ pub fn ReplicaType(
+         /// Invariants:
+         /// - upgrade_targets[self.replica] = null
+         /// - upgrade_targets[*].releases > release
++        /// - upgrade_targets[*].received is when the replica last confirmed the list. A replica
++        ///   that stopped pinging may come back with a different binary, so the list expires.
+         upgrade_targets: [constants.replicas_max]?struct {
+             checkpoint: u64,
+             view: u32,
++            received: stdx.Instant,
+             releases: vsr.ReleaseList,
+         } = @splat(null),
+ 
+@@ -1873,6 +1876,7 @@ pub fn ReplicaType(
+                     upgrade_targets.* = .{
+                         .checkpoint = message.header.checkpoint_op,
+                         .view = message.header.view,
++                        .received = self.clock.monotonic(),
+                         .releases = .empty,
+                     };
+ 
+@@ -4020,6 +4024,10 @@ pub fn ReplicaType(
+                 return;
+             }
+ 
++            // Only count replicas that still ping: allow for two lost pings.
++            const now = self.clock.monotonic();
++            const recent: stdx.Duration = .ms(3 * self.ping_timeout.after * constants.tick_ms);
++
+             const release_target: ?vsr.Release = release: {
+                 var release_target: ?vsr.Release = null;
+                 const releases = self.multiversion.releases_bundled();
+@@ -4032,6 +4040,7 @@ pub fn ReplicaType(
+                     for (self.upgrade_targets, 0..) |targets_or_null, replica| {
+                         const targets = targets_or_null orelse continue;
+                         assert(replica != self.replica);
++                        if (targets.received.until(now).ns > recent.ns) continue;
+ 
+                         release_replicas += @intFromBool(targets.releases.contains(release));
+                     }

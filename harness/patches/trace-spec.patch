@@ -1,0 +1,1167 @@
+diff --git a/Trace.cfg b/Trace.cfg
+index 7f21f4f..8777182 100644
+--- a/Trace.cfg
++++ b/Trace.cfg
+@@ -39,6 +39,9 @@ CONSTANTS
+     HasBody <- TraceHasBody
+     CachesRefused <- TraceDetail
+     OwnVoteAtOnce <- TraceDetail
++    RepairStuck <- TraceRepairStuck
++    SyncClock <- TraceSyncClock
++    RawClock <- TraceRawClock
+ 
+ \* The trace is accepted if TLC finds no error.  If this property is violated, "l" in the
+ \* last state is the number of the first event that no action explains.
+diff --git a/Trace.tla b/Trace.tla
+index ba641bb..b9e761d 100644
+--- a/Trace.tla
++++ b/Trace.tla
+@@ -54,7 +54,6 @@ IsEvent(name) == l <= Len(TraceLog) /\ ev.name = name
+ IsNodeEvent(name, r) == IsEvent(name) /\ ev.nid = r
+ IsMsgEvent(name, from, to) == IsNodeEvent(name, to) /\ ev.msg.from = from
+ IsClientEvent(name, c) == IsEvent(name) /\ ev.client = c
+-Consume == l' = l + 1
+ 
+ (***************************************************************************)
+ (* Replacements for operators of base.tla (see Trace.cfg).  base.tla joins *)
+@@ -85,6 +84,28 @@ TracePingViews(r) ==
+ TraceNeedsView(r, view) == TRUE
+ \* CachesRefused and OwnVoteAtOnce: details that model checking leaves out
+ TraceDetail == TRUE
++\* The clock is an input of the primary.  The event of a new prepare has its reading and the number
++\* of events in the batch, which the state machine adds (7415); base.tla knows no batches.  In
++\* on_pulse_timeout the reading has been put into prepare_timestamp before (3982).  Timestamps are
++\* encoded as 1000 per millisecond plus the nanoseconds that the code has added.
++ClockInput(m, least) ==
++    IF l <= Len(TraceLog) /\ "msg" \in DOMAIN ev /\ "prepare" \in DOMAIN ev.msg
++    THEN Max(least, ev.msg.prepare.clock) + ev.msg.prepare.batch ELSE 0
++TraceSyncClock(r) == ClockInput(rep[r], rep[r].pts + 1)
++TraceRawClock(r) == ClockInput(rep[r], rep[r].pts)
++\* RepairStuck decides in on_view whether a replica starts a state sync (2882).  The definition of
++\* base.tla leaves out two things that the event tells: repair_stuck() says "no" as long as the
++\* log repair advances (8531-8532), and a missing table or block (8543) counts only while a read
++\* is waiting for it.
++TraceRepairStuck(m, d) ==
++    LET h == HeaderWithOp(m, m.commitMin + 1) IN
++    /\ IsEvent("OnView") /\ ~ev.msg.repair_advanced
++    /\ m.commitMin # m.commitMax
++    /\ m.cs \notin {"ckpt_data", "ckpt_sb"} /\ m.status # "recovering_head"
++    /\ \/ ~ValidHashChain(m, d)
++       \/ h = NoHeader \/ Slot(m.commitMin + 1) \in m.dirty
++       \/ /\ ev.msg.grid_waits
++          /\ ~m.opened \/ (m.cs \in {"prefetch", "compact"} /\ d.tmiss # {})
+ 
+ (***************************************************************************)
+ (* Decoding.  A prepare is written as [op, view], a reserved header as     *)
+@@ -103,24 +124,127 @@ MsgHeader == HeaderOf(ev.msg.op, ev.msg.view)
+ \* The event names a prepare that some primary has prepared
+ Prepared == MsgHeader \in DOMAIN cat
+ 
++(***************************************************************************)
++(* Messages.  An event has the messages that were handed to the network    *)
++(* from its trigger point to the next one, and two kinds that a replica    *)
++(* sends only to itself: the prepare_ok of a primary, and the exit_view    *)
++(* for a view that is not durable yet.  (Requests of repairs and their     *)
++(* answers are left out, see "Requested".)  Every one of them must be a    *)
++(* message of the model after the step, and the step may add no message    *)
++(* that the code has not sent.                                             *)
++(***************************************************************************)
++\* The votes with their headers and both bitsets (replica.zig:8871-8919)
++VoteMatches(j, x) ==
++    /\ j.from = x.from /\ j.op = x.op /\ j.logView = x.log_view
++    /\ j.ckpt = x.checkpoint_op /\ j.cm = x.commit_min
++    /\ [i \in DOMAIN j.hs |-> j.hs[i].h] = PairSeq(x.headers)
++    /\ [i \in DOMAIN j.hs |-> j.hs[i].nack] = x.nack
++    /\ [i \in DOMAIN j.hs |-> j.hs[i].present] = x.present
++\* The nonce is a random number and compared in SentView
++ViewMessageMatches(v, x) ==
++    /\ v.t = "view" /\ v.from = x.from /\ v.view = x.view /\ v.op = x.op
++    /\ v.cmax = x.commit_max /\ v.ckpt = Pair(x.checkpoint) /\ v.rel = x.release
++    /\ v.hs = PairSeq(x.headers)
++SentMatches(x) ==
++    CASE x.command = "prepare" ->
++            \* The root prepare is only sent as the answer to a request
++            \/ HeaderOf(x.op, x.view) = Root
++            \/ [t |-> "prepare", h |-> HeaderOf(x.op, x.view)] \in msgs'
++      [] x.command = "prepare_ok" ->
++            [t |-> "prepare_ok", from |-> x.from, view |-> x.view, h |-> Pair(x.prepare)] \in msgs'
++      [] x.command = "commit" ->
++            [t |-> "commit", from |-> x.from, view |-> x.view, commit |-> x.commit] \in msgs'
++      \* "own_exit_view": the vote only counts for the replica itself, its view is not durable
++      [] x.command \in {"exit_view", "own_exit_view"} ->
++            [t |-> x.command, from |-> x.from, view |-> x.view] \in msgs'
++      [] x.command = "join_view" ->
++            \E j \in msgs' : j.t = "join_view" /\ j.view = x.view /\ VoteMatches(j, x.vote)
++      [] x.command = "view" ->
++            \E v \in msgs' : v.t = "view" /\ ViewMessageMatches(v, x.message)
++      [] x.command = "ping" ->
++            [t |-> "ping", from |-> x.from, view |-> x.view, ckpt |-> x.checkpoint_op,
++             bin |-> x.release] \in msgs'
++      \* The replica may have replaced the view of the prepare by its durable log_view (9042)
++      [] x.command = "reply" ->
++            \E view \in 0..x.view :
++                LET h == HeaderOf(x.op, view) IN
++                /\ [t |-> "reply", client |-> x.client, h |-> h, view |-> x.view] \in msgs'
++                /\ cat'[h].req = x.request
++      [] x.command = "eviction" ->
++            [t |-> "eviction", client |-> x.client, view |-> x.view, reason |-> x.reason] \in msgs'
++      [] OTHER -> FALSE
++\* The message m of the model is x
++IsSent(m, x) ==
++    /\ m.t = x.command
++    /\ CASE m.t = "prepare" -> m.h = HeaderOf(x.op, x.view)
++         [] m.t = "prepare_ok" -> m.from = x.from /\ m.view = x.view /\ m.h = Pair(x.prepare)
++         [] m.t = "commit" -> m.from = x.from /\ m.view = x.view /\ m.commit = x.commit
++         [] m.t \in {"exit_view", "own_exit_view"} -> m.from = x.from /\ m.view = x.view
++         [] m.t = "join_view" -> m.view = x.view /\ VoteMatches(m, x.vote)
++         [] m.t = "view" -> ViewMessageMatches(m, x.message)
++         [] m.t = "ping" -> /\ m.from = x.from /\ m.view = x.view
++                            /\ m.ckpt = x.checkpoint_op /\ m.bin = x.release
++         [] m.t = "reply" -> /\ m.client = x.client /\ m.view = x.view /\ m.h[1] = x.op
++                             /\ cat'[m.h].req = x.request
++         [] m.t = "eviction" -> m.client = x.client /\ m.view = x.view /\ m.reason = x.reason
++         [] OTHER -> FALSE
++\* Messages that base.tla adds where the code sends none, or sends them later
++AddedByModel(m) ==
++    \* TraceClientSend compares it
++    \/ m.t = "request"
++    \* Execute joins two things to an execution: the next heartbeat with the new commit_max, in
++    \* the code an event of its own (SendCommit), and the reply of every backup, while the code
++    \* chooses one backup (5390)
++    \/ /\ ev.name = "CommitExecute"
++       /\ m.t = "commit" \/ (m.t = "reply" /\ ~IsPrimary(ev.nid))
++    \* Restart only changes the nonce of older messages
++    \/ ev.name = "Restart" /\ m.t = "view" /\ [m EXCEPT !.nonce = ev.nid] \in msgs
++SentIn(i) == IF "sent" \in DOMAIN TraceLog[i].event THEN SetOf(TraceLog[i].event.sent) ELSE {}
++\* A new primary acknowledges the prepares of its pipeline to itself one after the other and handles
++\* each of these messages at once (send_prepare_oks_after_view_change).  So the first one is in
++\* PrimaryStartView, and the others are in the OnPrepareOk that follow without a gap.
++SentNext(m) ==
++    /\ ev.name = "PrimaryStartView" /\ m.t = "prepare_ok"
++    /\ \E n \in 1..Min(Pipeline, Len(TraceLog) - l) :
++          /\ \A i \in (l + 1)..(l + n) : LET e == TraceLog[i].event IN
++                e.name = "OnPrepareOk" /\ e.nid = ev.nid /\ e.msg.from = ev.nid
++          /\ \E x \in SentIn(l + n) : IsSent(m, x)
++MessagesMatch ==
++    /\ \A x \in SentIn(l) : SentMatches(x)
++    /\ msgs' # msgs => \A m \in msgs' \ msgs :
++                          AddedByModel(m) \/ SentNext(m) \/ \E x \in SentIn(l) : IsSent(m, x)
++\* The event is explained
++Consume == MessagesMatch /\ l' = l + 1
++
+ (***************************************************************************)
+ (* Comparison of the state after the step with the snapshot                *)
+ (*                                                                         *)
+ (* "partial" means: the snapshot was taken while the handler of the event  *)
+-(* was still running, because another event began inside of it.  What      *)
+-(* repair() does at the end of the handler may be missing then: the        *)
+-(* removal of dirty slots outside of the repaired range (replica.zig:8317) *)
+-(* and, for the candidate of a view, the view headers and the superblock   *)
+-(* write (7793-7798).  Only these are left out, and the next event of the  *)
+-(* same handler compares them.                                             *)
+-(***************************************************************************)
++(* was still running, because another event began inside of it.  The model  *)
++(* has done two things then that repair() does at the end of the handler:  *)
++(* it has removed dirty slots (replica.zig:8317, NotRemovedYet), and a new *)
++(* primary has made its log durable (7793-7798, ViewUpdateMatches).  Only  *)
++(* these values may still be the same as in the last snapshot.  Everything *)
++(* else is compared, and the next event of the same handler compares them. *)
++(***************************************************************************)
++LastSnapshot(r) ==
++    LET e == {i \in 1..(l - 1) : LET x == TraceLog[i].event IN
++                                 "nid" \in DOMAIN x /\ x.nid = r /\ "headers" \in DOMAIN x.state}
++    IN  TraceLog[MaxOf(e)].event.state
++NotRemovedYet(m, d, st) ==
++    LET lo == Slot(OpRepairMin(m, d))
++        hi == Slot(m.op)
++        more == {s \in SetOf(st.dirty) \ m.dirty : ~InSlotRange(s, lo, hi)}
++        last == LastSnapshot(ev.nid)
++    IN  IF ~st.partial \/ m.status = "recovering" \/ lo = hi \/ more = {} THEN {}
++        ELSE {s \in more : /\ s \in SetOf(last.dirty)
++                           /\ (s \in SetOf(last.faulty)) = (s \in SetOf(st.faulty))
++                           /\ last.headers[s + 1] = st.headers[s + 1]
++                           /\ last.headers_redundant[s + 1] = st.headers_redundant[s + 1]}
+ \* journal.zig: headers, headers_redundant, dirty, faulty, prepare_inhabited (0 = no,
+ \* 1 = yes with the checksum of headers[slot], 2 = yes with another checksum)
+ JournalMatches(m, d, st) ==
+-    LET lo == Slot(OpRepairMin(m, d))
+-        hi == Slot(m.op)
+-        late == IF st.partial /\ m.status # "recovering" /\ lo # hi
+-                THEN {s \in SetOf(st.dirty) : ~InSlotRange(s, lo, hi)} ELSE {}
++    LET late == NotRemovedYet(m, d, st)
+         \* recover_fix() clears the dirty bits when it starts to write a sector, the
+         \* model when the sector is written (journal.zig:1636)
+         fixing == IF m.fix = {} THEN {}
+@@ -152,7 +276,7 @@ StageMatches(m, st) ==
+         stage == st.commit_stage
+         ckpt == st.superblock.checkpoint[1]
+         executed == p # <<>> /\ st.commit_min >= p[1]
+-        writing == "ckpt" \in SetOf(st.superblock_writes)
++        writing == \E w \in SetOf(st.superblock_writes) : w.kind = "ckpt"
+         installed == ckpt # 0 /\ Trigger(ckpt) = st.commit_min
+     IN  IF p = <<>>
+         THEN CASE stage = "idle" -> m.cs = "idle"
+@@ -174,9 +298,8 @@ StageMatches(m, st) ==
+ 
+ ViewChangeMatches(m, st) ==
+     /\ m.jvq = st.join_view_quorum
+-    /\ (m.own # Nil) = st.own_join_view
+-    /\ ~st.partial => /\ m.vh.cmd = st.view_headers.command
+-                      /\ m.vh.hs = PairSeq(st.view_headers.headers)
++    /\ IF st.own_join_view = <<>> THEN m.own = Nil
++       ELSE m.own # Nil /\ m.own.view = m.view /\ VoteMatches(m.own, st.own_join_view)
+ PipelineMatches(m, st) ==
+     /\ m.pipe = PairSet(st.pipeline)
+     /\ m.oks = {[from |-> a[1], h |-> HeaderOf(a[2], a[3])] : a \in SetOf(st.acks)}
+@@ -184,7 +307,8 @@ PipelineMatches(m, st) ==
+     /\ m.abdTimer = st.primary_abdicate_ticking
+ 
+ \* client_sessions.zig and client_replies.zig.  The sessions are loaded (replica.zig:968) some
+-\* steps before the state machine has opened (1019); base.tla has them from the latter on.
++\* steps before the state machine has opened (1019); base.tla has them from the latter on.  In
++\* between there is either nothing or what OpenGrid will bring.
+ SessionOf(st, c) ==
+     LET e == {x \in SetOf(st.client_sessions) : x.client = c}
+     IN  IF e = {} THEN NoEntry
+@@ -193,13 +317,16 @@ SessionOf(st, c) ==
+ WritesOf(st, c) ==
+     LET q == SelectSeq(st.reply_writes, LAMBDA x : x.client = c)
+     IN  [i \in DOMAIN q |-> [h |-> Pair(q[i].header), trig |-> q[i].trigger]]
+-ClientsMatch(m, st) ==
+-    \A c \in Client :
+-        /\ m.replyWr[c] = WritesOf(st, c)
+-        /\ m.opened => /\ m.sess[c] = SessionOf(st, c)
+-                       /\ (c \in m.replyFaulty) = (c \in SetOf(st.replies_faulty))
++SessionsMatch(m, st) ==
++    /\ \A c \in Client : m.sess[c] = SessionOf(st, c)
++    /\ m.replyFaulty = SetOf(st.replies_faulty)
++ClientsMatch(m, d, st) ==
++    /\ \A c \in Client : m.replyWr[c] = WritesOf(st, c)
++    /\ \/ SessionsMatch(m, st)
++       \/ ~m.opened /\ SessionsMatch(OpenState([m |-> m, d |-> d]).m, st)
+ SyncMatches(m, st) ==
+     /\ m.opened = st.state_machine_opened
++    /\ st.sync_view # <<>> => m.syncMsg # Nil /\ ViewMessageMatches(m.syncMsg, st.sync_view)
+     /\ m.syncing = IF st.syncing \in {"canceling_commit", "canceling_grid"}
+                    THEN "canceling" ELSE st.syncing
+     /\ IF st.sync_checkpoint = <<>> THEN m.syncMsg = Nil
+@@ -222,11 +349,88 @@ SuperblockMatches(d, sb) ==
+     /\ d.sb.vh = PairSeq(sb.headers) /\ d.sb.ckpt = Pair(sb.checkpoint)
+     /\ d.sb.smin = sb.sync_op_min /\ d.sb.smax = sb.sync_op_max /\ d.sb.rel = sb.release
+ SuperblockWritesMatch(m, st) ==
+-    ~st.partial => [i \in DOMAIN m.sbq |-> m.sbq[i].k] = st.superblock_writes
++    LET q == st.superblock_writes IN
++    /\ Len(m.sbq) = Len(q)
++    /\ \A i \in DOMAIN q :
++          m.sbq[i].k = q[i].kind /\ SuperblockMatches([sb |-> m.sbq[i].st], q[i])
++\* repair() enters the commit loop (7751) before a new primary replaces view_headers and queues the
++\* superblock write for its log_view (7793-7798).  If the loop begins with an event of its own, the
++\* snapshot has been taken in between.
++ViewUpdateMatches(m, st) ==
++    LET last == LastSnapshot(ev.nid) IN
++    \/ /\ m.vh.cmd = st.view_headers.command /\ m.vh.hs = PairSeq(st.view_headers.headers)
++       /\ SuperblockWritesMatch(m, st)
++    \/ /\ st.partial /\ Candidate(m, ev.nid) /\ "view_headers" \in DOMAIN last
++       /\ st.view_headers = last.view_headers /\ st.superblock_writes = last.superblock_writes
++
++\* What a read of the data file returns: both rings of the log, the replies, and the blocks of the
++\* checkpoint with the client sessions in them.  slot is the slot of client c, or 0 for all slots:
++\* the reply may be there although the replica knows no session of c (yet).
++StoredReply(x, c, slot) ==
++    LET e == {y \in SetOf(x.replies) : y.client = c /\ slot \in {0, y.slot}}
++    IN  IF e = {} THEN NoHeader
++        ELSE Pair((CHOOSE y \in e : \A z \in e : z.header[1] <= y.header[1]).header)
++StoredSession(x, c) ==
++    LET e == {y \in SetOf(x.checkpoint_sessions) : y.client = c}
++    IN  IF e = {} THEN NoEntry
++        ELSE LET y == CHOOSE z \in e : TRUE
++             IN  [ses |-> y.session, h |-> Pair(y.header), slot |-> y.slot]
++\* base.tla has one reply per client and no slots on the disk, so it keeps the last reply of a
++\* session that was evicted.  In the code, the client that gets the slot overwrites it.  The evicted
++\* client may have registered again since then: its new session has another slot, and there is no
++\* reply of it in there until the first one of the new session is written.
++RepliesMatch(d, x, sess) ==
++    \A c \in Client :
++        LET stored == StoredReply(x, c, sess[c].slot) IN
++        \/ d.reply[c] = stored
++        \/ /\ stored = NoHeader /\ StoredReply(x, c, 0) \in {NoHeader, d.reply[c]}
++           /\ \E e \in hist'.evicted :
++                 /\ e[1] = c /\ d.reply[c][1] \in e[2]..(e[3] - 1)
++                 /\ sess[c].ses = 0 \/ sess[c].ses > e[3]
++DiskMatches(d, x, sess) ==
++    /\ d.hdrs = PerSlot(x.headers) /\ d.prep = PerSlot(x.prepares)
++    /\ RepliesMatch(d, x, sess)
++    /\ d.blocksOk /\ x.checkpoint_blocks =>
++          \A c \in Client : d.sb.sess[c] = StoredSession(x, c)
++\* The blocks of a synced checkpoint arrive while the state machine is being opened, and each is
++\* written after it has been used (3499, 3538).  base.tla has one step for all of them,
++\* BlocksWritten, which is possible from OpenGrid on.  If the last one was written before, this step
++\* follows directly after OpenGrid, see BlocksDue.
++BlocksMatch(m, d, x) ==
++    /\ d.blocksOk => x.checkpoint_blocks
++    /\ m.opened /\ m.syncing = "idle" /\ x.checkpoint_blocks =>
++          d.blocksOk \/ (ev.name = "OpenGrid" /\ m.blocksWr)
++\* The tables that a state sync has to bring.  base.tla counts the ops that have created them, the
++\* code the tables: a table has the op in its snapshot_min (10826), and several ops share one table.
++\* What both know is whether something is still missing, in the range of the superblock and in the
++\* range that the replica repairs now (after a second sync it completes the range of the first one
++\* before, 10880-10891).  The manifest names the tables, so there is a number only if it is in the
++\* memory.
++MissingOps(d) == d.tmiss \cap (d.sb.smin..d.sb.smax)
++MissingNow(m, d) == IF m.tables = <<>> THEN {} ELSE d.tmiss \cap (m.tables[1]..m.tables[2])
++TablesMatch(m, d, st) ==
++    LET Agree(missing, ops) ==
++            IF missing > 0 THEN ops # {} ELSE ops = {} \/ ev.name = "OpenGrid"  \* see TablesDue
++    IN  m.opened /\ m.syncing = "idle" =>
++            /\ Agree(st.disk.tables_missing, MissingOps(d))
++            /\ m.tables # <<>> => Agree(st.sync_tables_missing, MissingNow(m, d))
++\* The ops of the ranges in which no table is missing any more, according to the snapshot
++Completed(m, d, st) ==
++    (IF st.disk.tables_missing = 0 THEN MissingOps(d) ELSE {})
++        \cup (IF m.tables # <<>> /\ st.sync_tables_missing = 0 THEN MissingNow(m, d) ELSE {})
++
++\* state_machine.prepare_timestamp and commit_timestamp, the larger one.  A state sync resets both
++\* to 0 (10547).  base.tla keeps the value until the replica executes the next op, which has a
++\* higher one.
++TimeMatches(m, d, st) ==
++    \/ m.pts = st.prepare_timestamp
++    \/ /\ st.prepare_timestamp = 0
++       /\ m.syncing = "updating_checkpoint" \/ m.commitMin = CkptOp(d)
+ 
+ StateMatches(m, d, st) ==
+     /\ m.status = st.status
+     /\ SuperblockMatches(d, st.superblock)
++    /\ DiskMatches(d, st.disk, m.sess) /\ BlocksMatch(m, d, st.disk)
+     /\ m.status # "down" =>
+           /\ m.view = st.view /\ m.logView = st.log_view
+           /\ JournalMatches(m, d, st)
+@@ -234,15 +438,19 @@ StateMatches(m, d, st) ==
+     /\ m.status \notin {"down", "recovering"} =>
+           /\ m.op = st.op /\ m.commitMin = st.commit_min /\ m.commitMax = st.commit_max
+           /\ WalWritesMatch(m, st)
+-          \* a commit that state sync cancels is dropped by the next step (10498)
+-          /\ m.syncing # "canceling" => StageMatches(m, st)
++          /\ StageMatches(m, st)
+           /\ ViewChangeMatches(m, st)
+           /\ PipelineMatches(m, st)
+-          /\ ClientsMatch(m, st)
++          /\ TimeMatches(m, d, st)
++          /\ TablesMatch(m, d, st)
++          /\ ClientsMatch(m, d, st)
+           /\ SyncMatches(m, st)
+           /\ UpgradeMatches(m, st)
+-          /\ SuperblockWritesMatch(m, st)
+-ValidatePostState(r) == StateMatches(rep'[r], disk'[r], ev.state)
++          /\ ViewUpdateMatches(m, st)
++\* clock.zig: whether the replica has a time that a quorum of the clocks agrees on
++ClockMatches(r, st) ==
++    st.status \notin {"down", "recovering"} => env'.synced[r] = st.clock_synchronized
++ValidatePostState(r) == StateMatches(rep'[r], disk'[r], ev.state) /\ ClockMatches(r, ev.state)
+ 
+ \* client.zig: view, session, request_number - 1, request_inflight, evicted
+ ValidateClient(c) ==
+@@ -263,7 +471,7 @@ Nothing(r, enabled) == ~enabled /\ UNCHANGED vars /\ Done(r)
+ NewPrepare(r, p) ==
+     LET h == HeaderOf(p.op, p.view) IN
+     /\ h[1] = rep[r].op + 1 /\ HasHeader(rep'[r], h)
+-    /\ cat'[h].pv = p.parent_view /\ cat'[h].commit = p.commit
++    /\ cat'[h].pv = p.parent_view /\ cat'[h].commit = p.commit /\ cat'[h].ts = p.timestamp
+ \* The callback that repeats a reply after reading it (replica.zig:6733) knows the header of the
+ \* reply only.  A client numbers its requests, so its name and the number are enough.
+ SentRequest(q) ==
+@@ -289,13 +497,36 @@ TraceOnRequest(r) ==
+ TraceOnPulseTimeout(r) ==
+     /\ IsNodeEvent("OnPulseTimeout", r)
+     /\ OnPulseTimeout(r) /\ NewPrepare(r, ev.msg.prepare) /\ Done(r)
++\* While a new view is being made durable, on_pulse_timeout raises prepare_timestamp to the raw
++\* clock (3982) but prepares no pulse (3983).  base.tla has only the pulse.  An event of its own,
++\* because the next op gets a timestamp from it.
++TracePulseDropped(r) ==
++    /\ IsNodeEvent("PulseDropped", r)
++    /\ IsPrimary(r) /\ ViewUpdating(rep[r])
++    /\ rep' = [rep EXCEPT ![r].pts = Max(@, ev.msg.clock)]
++    /\ UNCHANGED <<disk, msgs, cat, cli, env, hist>>
++    /\ Done(r)
++\* When the trigger of the next checkpoint is committed, its release is known (10978).  If it is
++\* still the old one, because an op of the last bar is not an upgrade, the primary goes on at once
++\* with upgrades for the checkpoint after that (4961-4965, 4006-4014).  base.tla goes on only when
++\* the checkpoint is done.
++UpgradeGoesOn(r) ==
++    LET m == rep[r] IN
++    /\ NewRelease > OldRelease /\ CanPrepare(r) /\ NoInternalOp(m)
++    /\ m.upgrade # 0 /\ m.commitMin = NextTrigger(disk[r])
++    /\ ReleaseForNextCheckpoint(Load(r)) < NewRelease
++    /\ PrepareOp(r, "upgrade", Nil, 0, NewRelease, 0)
++    /\ UNCHANGED <<cli, env>>
+ TracePrepareUpgrade(r) ==
+     /\ IsNodeEvent("PrepareUpgrade", r)
+-    /\ PrepareUpgrade(r) /\ NewPrepare(r, ev.msg.prepare) /\ Done(r)
++    /\ ev.msg.prepare.clock = 0 /\ ev.msg.prepare.batch = 0     \* replica.zig:1969
++    /\ PrepareUpgrade(r) \/ UpgradeGoesOn(r)
++    /\ NewPrepare(r, ev.msg.prepare) /\ Done(r)
+ 
+ TraceOnPrepare(r) ==
+     /\ IsNodeEvent("OnPrepare", r) /\ Prepared
+     /\ cat[MsgHeader].pv = ev.msg.parent_view /\ cat[MsgHeader].commit = ev.msg.commit
++    /\ cat[MsgHeader].ts = ev.msg.timestamp
+     /\ OnPrepare(r, MsgHeader) /\ Done(r)
+ TraceOnPrepareOk(r) ==
+     \E p \in Replica :
+@@ -303,10 +534,20 @@ TraceOnPrepareOk(r) ==
+         /\ OnPrepareOk(r, [t |-> "prepare_ok", from |-> p, view |-> rep[r].view,
+                            h |-> MsgHeader])
+         /\ Done(r)
++\* send_prepare_ok (8675) has no lower limit: a prepare that r has committed is acknowledged too.
++\* A new primary that has not committed it needs this answer.  base.tla has only the acks above
++\* commit_max.
++ResendCommitted(r, h) ==
++    /\ Receiving(r) /\ rep[r].status = "normal"
++    /\ IsValid(h) /\ HasHeader(rep[r], h) /\ h[1] <= rep[r].commitMax
++    /\ [t |-> "prepare_ok", from |-> r, view |-> rep[r].view, h |-> h] \notin msgs
++    /\ \E S \in {SendPrepareOk(Load(r), r, h)} : S.out # {} /\ Store(r, S)
++    /\ UNCHANGED <<cat, cli, env>>
++ResendsOk(r, h) == ResendPrepareOk(r, h) \/ ResendCommitted(r, h)
+ TraceResendPrepareOk(r) ==
+     /\ IsNodeEvent("ResendPrepareOk", r) /\ Prepared
+-    /\ \/ ResendPrepareOk(r, MsgHeader) /\ Done(r)
+-       \/ Nothing(r, ENABLED ResendPrepareOk(r, MsgHeader))
++    /\ \/ ResendsOk(r, MsgHeader) /\ Done(r)
++       \/ Nothing(r, ENABLED ResendsOk(r, MsgHeader))
+ TraceOnCommit(r) ==
+     \E p \in Replica :
+         /\ IsMsgEvent("OnCommit", p, r)
+@@ -322,16 +563,35 @@ TraceOnAbdicateTimeout(r) ==
+     /\ \/ OnAbdicateTimeout(r) /\ Done(r)
+        \/ rep[r].abdicating /\ Nothing(r, ENABLED OnAbdicateTimeout(r))
+ 
++\* clock.zig: the first agreement of the clocks (498), and its end after epoch_max without another
++\* one (387)
++TraceClockSynced(r) == IsNodeEvent("ClockSynced", r) /\ ClockSynced(r) /\ Done(r)
++TraceClockLost(r) == IsNodeEvent("ClockLost", r) /\ ClockLost(r) /\ Done(r)
++
+ (***************************************************************************)
+ (* Disk                                                                    *)
+ (***************************************************************************)
++\* "lost" comes from the storage: it has acknowledged the write and dropped its data.  The journal
++\* cannot know it.
+ TraceWritePrepareDone(r) ==
+-    IsNodeEvent("WritePrepareDone", r) /\ WritePrepareDone(r, MsgHeader) /\ Done(r)
++    /\ IsNodeEvent("WritePrepareDone", r)
++    /\ IF ev.msg.lost THEN LoseWrite(r, MsgHeader) ELSE WritePrepareDone(r, MsgHeader)
++    /\ Done(r)
+ TraceWriteHeaderDone(r) ==
+     LET k == SectorOf(Slot(ev.msg.op)) IN
+     /\ IsNodeEvent("WriteHeaderDone", r)
+     /\ rep[r].hq[k] # <<>> /\ rep[r].hq[k][1].h = MsgHeader
+     /\ WriteHeaderDone(r, k) /\ Done(r)
++\* The storage damages a sector (TestReplicas.corrupt in replica_test.zig).  The code notices it
++\* when it reads.  The base actions CorruptPrepare and CorruptReply also demand an intact copy
++\* elsewhere, which is an assumption for model checking and not a fact about a trace.
++TraceCorruptPrepare(r) ==
++    IsNodeEvent("CorruptPrepare", r) /\ DamagePrepare(r, ev.msg.slot) /\ Done(r)
++\* The snapshot shows whose reply was in the slot
++TraceCorruptReply(r) ==
++    /\ IsNodeEvent("CorruptReply", r)
++    /\ \E c \in Client : rep[r].sess[c].slot \in {0, ev.msg.slot} /\ DamageReply(r, c)
++    /\ Done(r)
+ TraceReadPrepareFails(r) ==
+     /\ IsNodeEvent("ReadPrepareFails", r) /\ rep[r].hdr[Slot(ev.msg.op)] = MsgHeader
+     /\ ReadPrepareFails(r, Slot(ev.msg.op)) /\ Done(r)
+@@ -399,20 +659,27 @@ TraceResendJoinView(r) ==
+     /\ \/ ResendJoinView(r) /\ Done(r)
+        \/ rep[r].status = "view_change" /\ Nothing(r, ENABLED ResendJoinView(r))
+ 
+-\* The votes with their headers and both bitsets (replica.zig:8871-8919)
+-VoteMatches(j, x) ==
+-    /\ j.from = x.from /\ j.op = x.op /\ j.logView = x.log_view
+-    /\ j.ckpt = x.checkpoint_op /\ j.cm = x.commit_min
+-    /\ [i \in DOMAIN j.hs |-> j.hs[i].h] = PairSeq(x.headers)
+-    /\ [i \in DOMAIN j.hs |-> j.hs[i].nack] = x.nack
+-    /\ [i \in DOMAIN j.hs |-> j.hs[i].present] = x.present
+ TraceOnJoinViewQuorum(r) ==
+     /\ IsNodeEvent("OnJoinViewQuorum", r)
+     /\ \E V \in DecidingVotes(r) :
+           /\ Cardinality(V) = Len(ev.msg.votes)
+           /\ \A x \in SetOf(ev.msg.votes) : \E j \in V : VoteMatches(j, x)
++          /\ \A j \in V : \E x \in SetOf(ev.msg.votes) : VoteMatches(j, x)
+           /\ OnJoinViewQuorum(r, V)
+     /\ Done(r)
++\* The candidate reads the prepares above commit_max one after the other from its disk into its
++\* cache (repair_pipeline_read_callback, 8180) and starts the view when it has all of them.
++\* base.tla does this in one step, PrimaryStartView.  An event of its own, because the cache can
++\* be seen in between.
++TracePipelineRead(r) ==
++    LET m == rep[r] IN
++    /\ IsNodeEvent("PipelineRead", r)
++    /\ Candidate(m, r) /\ m.commitMin = m.commitMax /\ m.cs = "idle"  \* 8198-8219
++    /\ MsgHeader[1] > m.commitMax /\ HasHeader(m, MsgHeader)          \* 8250-8262
++    /\ MsgHeader \notin m.pipe /\ disk[r].prep[Slot(ev.msg.op)] = MsgHeader
++    /\ Store(r, [Load(r) EXCEPT !.m.pipe = CacheInsert(@, MsgHeader)])
++    /\ UNCHANGED <<cat, cli, env>>
++    /\ Done(r)
+ TracePrimaryStartView(r) ==
+     IsNodeEvent("PrimaryStartView", r) /\ PrimaryStartView(r) /\ Done(r)
+ 
+@@ -425,14 +692,17 @@ TraceOnGetView(p) ==
+ \* A view message that answers a get_view of this process has nonce_matches = TRUE.  This
+ \* matters only in recovering_head, and only for such a replica base.tla sets the nonce.  It
+ \* may set it once too often, for a get_view that the replica sent before its restart; the
+-\* code then accepted the message for one of the other two reasons (replica.zig:2764).
++\* code has accepted the message for one of the other two reasons then (replica.zig:2764).
+ SentView(v, r) ==
+-    LET x == ev.msg IN
+-    /\ v.t = "view" /\ v.from = x.from /\ v.view = x.view /\ v.op = x.op
+-    /\ v.cmax = x.commit_max /\ v.ckpt = Pair(x.checkpoint) /\ v.hs = PairSeq(x.headers)
+-    /\ rep[r].status = "recovering_head" /\ x.nonce_matches => v.nonce = r
++    /\ ViewMessageMatches(v, ev.msg)
++    /\ rep[r].status = "recovering_head" =>
++          IF ev.msg.nonce_matches THEN v.nonce = r
++          ELSE v.view > rep[r].view \/ v.op >= OpPrepareMax(disk[r])
+ TraceOnView(r) ==
+     /\ IsNodeEvent("OnView", r)
++    \* A read can only wait for a block that a state sync has not brought yet (see TraceRepairStuck)
++    /\ ev.msg.grid_waits =>
++          ~rep[r].opened \/ ~disk[r].blocksOk \/ MissingOps(disk[r]) # {}
+     /\ LET V == {v \in msgs : SentView(v, r)}
+        IN  V # {} /\ \E v \in {CHOOSE x \in V : TRUE} : OnView(r, v)
+     /\ Done(r)
+@@ -444,11 +714,25 @@ TraceSyncCancelDone(r) ==
+     IsNodeEvent("SyncCancelDone", r) /\ SyncCancelDone(r) /\ Done(r)
+ TraceOpenGrid(r) ==
+     IsNodeEvent("OpenGrid", r) /\ OpenGrid(r) /\ Done(r)
++\* One of the blocks of the checkpoint has been written.  It is the last one if the data file has
++\* all of them now.  (Before OpenGrid there may be more to come, see BlocksDue.)
+ TraceBlocksWritten(r) ==
+     /\ IsNodeEvent("BlocksWritten", r)
+-    /\ \/ BlocksWritten(r) /\ Done(r)
+-       \/ \* repair of a single damaged block of the grid, not after a state sync
+-          Nothing(r, ENABLED BlocksWritten(r))
++    /\ IF ev.state.disk.checkpoint_blocks /\ rep[r].blocksWr
++       THEN BlocksWritten(r) ELSE UNCHANGED vars
++    /\ Done(r)
++\* All blocks of a table have been written (sync_reclaim_tables, 10904).  The trace cannot tell
++\* which op of base.tla is complete by that, because the units differ (see TablesMatch), so the
++\* lowest one is taken.  But the last table and the last op of the range have to coincide.
++TraceRepairTable(r) ==
++    /\ IsNodeEvent("RepairTable", r)
++    /\ LET S == MissingNow(rep[r], disk[r])
++           last == ev.state.sync_tables_missing = 0
++       IN  \/ /\ Cardinality(S) = 1 <=> last
++              /\ S # {} /\ \E p \in Replica : RepairTable(r, p, MinOf(S))
++           \/ /\ IF last THEN S = {} ELSE Cardinality(S) = 1
++              /\ UNCHANGED vars
++    /\ Done(r)
+ TraceSyncTablesDone(r) ==
+     IsNodeEvent("SyncTablesDone", r) /\ SyncTablesDone(r) /\ Done(r)
+ \* The arrival, the second half of the base action RepairReply.  The request was sent for the
+@@ -484,34 +768,37 @@ TraceOnPing(r) ==
+ (***************************************************************************)
+ (* Crash and restart                                                       *)
+ (***************************************************************************)
+-\* What a crash did to the writes in flight shows in the next Restart of the replica, which
+-\* reads the superblock and both rings.  Without a next Restart it does not matter.  A reply
+-\* or a block of a checkpoint that was being written is lost: if it is damaged, ReadReplyFails
+-\* shows it, and blocks are read again before the next OpenGrid.
++\* What the crash did to the writes in flight shows on the disk.  Blocks of a synced checkpoint
++\* that were being written are there only if all of them are.
+ OutcomeOf(r) ==
+     LET m == rep[r]
+-        next == {i \in (l + 1)..Len(TraceLog) :
+-                    TraceLog[i].event.name = "Restart" /\ TraceLog[i].event.nid = r}
+-        e == TraceLog[MinOf(next)].event
+-        Found(h) == Pair(e.msg.prepares[Slot(h[1]) + 1])
+-    IN  [wp |-> [h \in m.pw |-> IF next = {} THEN "lost"
+-                                ELSE IF Found(h) = h THEN "kept"
++        x == ev.state.disk
++        Found(h) == Pair(x.prepares[Slot(h[1]) + 1])
++        Reply(c) == StoredReply(x, c, m.sess[c].slot)
++    IN  [wp |-> [h \in m.pw |-> IF Found(h) = h THEN "kept"
+                                 ELSE IF IsCorrupt(Found(h)) THEN "torn" ELSE "lost"],
+-         wh |-> {k \in Sectors : /\ m.hq[k] # <<>> /\ next # {}
++         wh |-> {k \in Sectors : /\ m.hq[k] # <<>>
+                                  /\ \A s \in SectorSlots(k) :
+-                                       m.hq[k][1].sec[s] = Pair(e.msg.headers[s + 1])},
+-         ws |-> /\ m.sbq # <<>> /\ next # {}
+-                /\ SuperblockMatches([disk[r] EXCEPT !.sb = m.sbq[1].st], e.state.superblock),
+-         wr |-> [c \in {x \in Client : m.replyWr[x] # <<>>} |-> "lost"],
+-         wb |-> FALSE]
++                                       m.hq[k][1].sec[s] = Pair(x.headers[s + 1])},
++         ws |-> /\ m.sbq # <<>>
++                /\ SuperblockMatches([sb |-> m.sbq[1].st], ev.state.superblock),
++         wr |-> [c \in {y \in Client : m.replyWr[y] # <<>>} |->
++                    IF Reply(c) = m.replyWr[c][1].h THEN "kept"
++                    ELSE IF Reply(c) = disk[r].reply[c] THEN "lost" ELSE "torn"],
++         wb |-> m.blocksWr /\ x.checkpoint_blocks]
+ TraceCrash(r) ==
+     /\ IsNodeEvent("Crash", r)
+     /\ CrashWith(r, OutcomeOf(r))
+-    /\ rep'[r].status = ev.state.status /\ Consume
++    /\ rep'[r].status = ev.state.status
++    /\ SuperblockMatches(disk'[r], ev.state.superblock)
++    /\ DiskMatches(disk'[r], ev.state.disk, rep[r].sess)
++    /\ BlocksMatch(rep'[r], disk'[r], ev.state.disk)
++    /\ Consume
+ \* recover_slots() decides on both rings as they were read from the disk (journal.zig:1240)
+ TraceRestart(r) ==
+     /\ IsNodeEvent("Restart", r)
+     /\ disk[r].hdrs = PerSlot(ev.msg.headers) /\ disk[r].prep = PerSlot(ev.msg.prepares)
++    /\ ~env.synced[r]                                            \* see SilentClock
+     /\ Restart(r) /\ Done(r)
+ TraceRecoverFix(r) ==
+     /\ IsNodeEvent("RecoverFix", r)
+@@ -524,9 +811,9 @@ TraceRecover(r) ==
+     LET sb == ev.state.superblock IN
+     /\ IsNodeEvent("Recover", r) /\ r \in env.lost
+     /\ Earlier(Replica \ {r}, "log_view", sb.view - RecoverViewOffset)
++    /\ \E p \in Replica \ {r} : rep[p].rel = sb.release
+     /\ FormatFile(r, sb.view, sb.release)
+-    /\ SuperblockMatches(disk'[r], sb)
+-    /\ rep'[r].status = ev.state.status /\ Consume
++    /\ ValidatePostState(r) /\ Consume
+ 
+ (***************************************************************************)
+ (* Clients                                                                 *)
+@@ -577,37 +864,26 @@ TraceClientPing(c) ==
+ Pending(name, r) == IsNodeEvent(name, r)
+ Silent(A) == l <= Len(TraceLog) /\ A /\ UNCHANGED l
+ 
+-\* clock.zig loses and regains the agreement of the clocks as time passes; the request
+-\* handler shows which of the two holds (replica.zig:1977)
+-SilentClock(r) ==
+-    /\ Pending("OnRequest", r)
+-    /\ \/ ev.msg.outcome = "no_clock" /\ env.synced[r] /\ ClockLost(r)
+-       \/ ev.msg.outcome = "prepare" /\ ~env.synced[r] /\ ClockSynced(r)
+-\* The storage damages a sector (testing/storage.zig); the code notices it when it reads.
+-\* The base actions CorruptPrepare, CorruptReply and LoseDisk also demand an intact copy
+-\* elsewhere, which is an assumption for model checking and not a fact about a trace.
+-SilentCorruptPrepare(r) ==
+-    \/ /\ Pending("ReadPrepareFails", r)
+-       /\ disk[r].prep[Slot(ev.msg.op)] = MsgHeader
+-       /\ DamagePrepare(r, Slot(ev.msg.op))
+-    \/ /\ Pending("Restart", r)
+-       /\ LET S == {s \in Slots : IsCorrupt(Pair(ev.msg.prepares[s + 1]))
+-                                    /\ ~IsCorrupt(disk[r].prep[s])}
+-          IN  S # {} /\ DamagePrepare(r, MinOf(S))
+-SilentCorruptReply(r) ==
+-    /\ Pending("ReadReplyFails", r)
+-    /\ disk[r].reply[ev.msg.client] = rep[r].sess[ev.msg.client].h
+-    /\ DamageReply(r, ev.msg.client)
+-\* The code counts tables, base.tla ops whose tables are complete.  Both agree when the last
+-\* table of the range is there (replica.zig:10873).
++\* The clock of a new process is not synchronized (clock.zig:231)
++SilentClock(r) == Pending("Restart", r) /\ ClockLost(r)
++\* The last table of a range completes all ops that are left in it.  This is a table that has been
++\* repaired, or one that a compaction has read and replaced, so that the manifest does not contain
++\* it any more.  The highest op comes first, so the one that remains for RepairTable lies in the
++\* range that the replica repairs now.
++CompleteOp(r, ops) == \E p \in Replica : RepairTable(r, p, MaxOf(ops))
+ SilentRepairTable(r) ==
+-    /\ Pending("SyncTablesDone", r) /\ rep[r].tables # <<>>
+-    /\ LET S == disk[r].tmiss \cap (rep[r].tables[1]..rep[r].tables[2])
+-       IN  S # {} /\ \E p \in Replica : RepairTable(r, p, MinOf(S))
+-\* The blocks of the checkpoint were all written before the state machine opened
++    /\ Pending("RepairTable", r) \/ Pending("CommitCompact", r)
++    /\ rep[r].opened /\ rep[r].syncing = "idle"
++    /\ LET ops == Completed(rep[r], disk[r], ev.state)
++       IN  Cardinality(ops) > (IF ev.name = "RepairTable" THEN 1 ELSE 0) /\ CompleteOp(r, ops)
++\* What the data file had already when the state machine opened will not be written any more.  If
++\* these are all blocks of the checkpoint, or all tables, BlocksWritten or RepairTable have no
++\* event.
++Opened(r) == l > 1 /\ TraceLog[l - 1].event.name = "OpenGrid" /\ TraceLog[l - 1].event.nid = r
+ BlocksDue(r) ==
+-    /\ l > 1 /\ TraceLog[l - 1].event.name = "OpenGrid" /\ TraceLog[l - 1].event.nid = r
+-    /\ TraceLog[l - 1].event.msg.blocks_missing = 0 /\ rep[r].blocksWr
++    Opened(r) /\ TraceLog[l - 1].event.state.disk.checkpoint_blocks /\ rep[r].blocksWr
++TablesDue(r) ==
++    IF Opened(r) THEN Completed(rep[r], disk[r], TraceLog[l - 1].event.state) ELSE {}
+ \* An operator loses a data file, installs a binary or starts a newer client
+ SilentLoseDisk(r) == Pending("Recover", r) /\ r \notin env.lost /\ LoseFile(r)
+ SilentInstallBinary(r) ==
+@@ -623,8 +899,7 @@ SilentClientUpgrade(c) ==
+     /\ ev.msg.release > cli[c].rel /\ ClientUpgrade(c)
+ 
+ SilentStep ==
+-    Silent(\/ \E r \in Replica : \/ SilentClock(r) \/ SilentCorruptPrepare(r)
+-                                 \/ SilentCorruptReply(r) \/ SilentRepairTable(r)
++    Silent(\/ \E r \in Replica : \/ SilentClock(r) \/ SilentRepairTable(r)
+                                  \/ SilentLoseDisk(r) \/ SilentInstallBinary(r)
+            \/ \E c \in Client : SilentClientUpgrade(c))
+ 
+@@ -636,21 +911,25 @@ SilentStep ==
+ TraceInit == InitFormatted /\ l = 1
+ 
+ TraceReplicaStep(r) ==
+-    \/ TraceOnRequest(r) \/ TraceOnPulseTimeout(r) \/ TracePrepareUpgrade(r)
++    \/ TraceOnRequest(r) \/ TraceOnPulseTimeout(r) \/ TracePulseDropped(r)
++    \/ TracePrepareUpgrade(r)
+     \/ TraceOnPrepare(r) \/ TraceOnPrepareOk(r) \/ TraceResendPrepareOk(r)
+     \/ TraceOnCommit(r) \/ TraceSendCommit(r) \/ TraceOnAbdicateTimeout(r)
++    \/ TraceClockSynced(r) \/ TraceClockLost(r)
+     \/ TraceWritePrepareDone(r) \/ TraceWriteHeaderDone(r) \/ TraceReadPrepareFails(r)
++    \/ TraceCorruptPrepare(r) \/ TraceCorruptReply(r)
+     \/ TraceSuperblockDone(r)
+     \/ TraceCommitStart(r) \/ TraceCommitExecute(r) \/ TraceCommitCheckpointDurable(r)
+     \/ TraceCommitCompact(r) \/ TraceCommitCheckpointData(r) \/ TraceCommitIdle(r)
+     \/ TraceOnHeaders(r) \/ TraceOnRepair(r) \/ TraceRepairFromPipeline(r)
+     \/ TraceOnJournalRepairTimeout(r)
+     \/ TraceSendExitView(r) \/ TraceOnExitViewQuorum(r) \/ TraceJumpView(r)
+-    \/ TraceResendJoinView(r) \/ TraceOnJoinViewQuorum(r) \/ TracePrimaryStartView(r)
++    \/ TraceResendJoinView(r) \/ TraceOnJoinViewQuorum(r) \/ TracePipelineRead(r)
++    \/ TracePrimaryStartView(r)
+     \/ TraceOnGetView(r) \/ TraceOnView(r)
+     \/ TraceSyncCancelDone(r) \/ TraceOpenGrid(r) \/ TraceBlocksWritten(r)
+-    \/ TraceSyncTablesDone(r) \/ TraceRepairReply(r) \/ TraceReadReplyFails(r)
+-    \/ TraceReplyWriteDone(r)
++    \/ TraceRepairTable(r) \/ TraceSyncTablesDone(r)
++    \/ TraceRepairReply(r) \/ TraceReadReplyFails(r) \/ TraceReplyWriteDone(r)
+     \/ TraceAdvertise(r) \/ TraceOnPing(r)
+     \/ TraceCrash(r) \/ TraceRestart(r) \/ TraceRecoverFix(r) \/ TraceRecover(r)
+ TraceClientStep(c) ==
+@@ -658,8 +937,10 @@ TraceClientStep(c) ==
+     \/ TraceClientPing(c)
+ 
+ TraceNext ==
+-    IF \E r \in Replica : BlocksDue(r)
+-    THEN \E r \in Replica : BlocksDue(r) /\ Silent(BlocksWritten(r))
++    IF \E r \in Replica : BlocksDue(r) \/ TablesDue(r) # {}
++    THEN \E r \in Replica :
++            IF BlocksDue(r) THEN Silent(BlocksWritten(r))
++            ELSE TablesDue(r) # {} /\ Silent(CompleteOp(r, TablesDue(r)))
+     ELSE \/ \E r \in Replica : TraceReplicaStep(r)
+          \/ \E c \in Client : TraceClientStep(c)
+          \/ SilentStep
+diff --git a/instrumentation-spec.md b/instrumentation-spec.md
+index 94d3792..d1bed34 100644
+--- a/instrumentation-spec.md
++++ b/instrumentation-spec.md
+@@ -5,6 +5,8 @@ This document maps every action of `base.tla` to a trigger point in the source c
+ - Source: TigerBeetle, commit `aea893f02983`. Paths are relative to `src/vsr/`. A line number without a file name belongs to `replica.zig`.
+ - Environment: the deterministic test cluster in `src/testing/cluster.zig`. All replicas, clients, disks and the network run in one process and one thread, so the events have one global order (Category A).
+ - Usage: `JSON=<trace file> tlc -config Trace.cfg Trace.tla`
++- Line numbers are those of the unmodified source. The harness that implements this document is in `../harness/`; its `INSTRUMENTATION.md` lists every trigger point with the line after the patch.
++- Phase 2.5 has built the harness and corrected this document where the code showed something else. Section 3.11 lists these corrections, `../harness/patches/trace-spec.patch` has all changes to the files of Phase 2.
+ 
+ ---
+ 
+@@ -12,11 +14,12 @@ This document maps every action of `base.tla` to a trigger point in the source c
+ 
+ ### 1.1 Lines of a trace
+ 
+-One JSON object per line. The first line has the tag `config`, every other line is one event with the tag `trace`.
++One JSON object per line. The first line has the tag `config`, then every line is one event with the tag `trace`, and the last line has the tag `end`. A file without the last line is not complete: the process that recorded it was killed. `Trace.tla` ignores the last line, `harness/coverage.py` checks it.
+ 
+ ```json
+ {"tag":"config","config":{"replica_count":3,"clients":["c1","c2"],"journal_slot_count":32,"headers_per_sector":16,"journal_iops_write_max":2,"lsm_compaction_ops":4,"pipeline_prepare_queue_max":4,"pipeline_cache_capacity":8,"clients_max":7,"releases":1}}
+-{"tag":"trace","ts":"17","event":{"name":"OnPrepareOk","nid":1,"msg":{"from":2,"op":5,"view":1},"state":{"status":"normal", "...":"see 1.4"}}}
++{"tag":"trace","ts":"1766443222000000000","event":{"name":"OnPrepareOk","nid":1,"msg":{"from":2,"op":5,"view":1},"state":{"status":"normal", "...":"see 1.4"},"sent":["see 1.7"]}}
++{"tag":"end","events":1}
+ ```
+ 
+ (The second line only shows the format, it is not a recorded event.)
+@@ -28,7 +31,11 @@ One JSON object per line. The first line has the tag `config`, every other line
+ | `event.client` | Name of the client, only in events of a client. |
+ | `event.msg` | The arguments of the action (Section 2). Missing if the action has none. |
+ | `event.state` | Snapshot of the replica (1.4) or of the client (1.5) after the step. |
+-| `ts` | Free text for people. The trace spec does not read it. |
++| `event.sent` | The messages that were handed to the network since the previous line (1.7). Missing if there are none. |
++| `ts` | Time of the machine at the trigger point, in nanoseconds. For people: the order of the events is the order of the lines, and the trace spec does not read it. |
++| `events` | In the last line: the number of lines with the tag `trace`. |
++
++One file holds one cluster. A test that creates a second cluster gets a second file (`<name>-2.ndjson`). `traces/findings/` contains executions that violate an invariant of `Trace.cfg`: the file of the same name in `traces/` ends right before the step in question and is accepted, the one in `findings/` has the whole run.
+ 
+ Constants in the `config` line. A missing key has the value of the test configuration (`config.zig:235` `test_min`).
+ 
+@@ -59,8 +66,16 @@ What follows from this rule:
+ - Emit an event only if the handler gets past the checks that ignore a message. An ignored message is no step. The exceptions are listed in 2.10.
+ - `begin` stands before the first change that belongs to the event. A change before it would be attributed to the previous event.
+ - Call `flush` before memory is freed: before a replica is closed (`testing/cluster.zig:671`), before a client is closed (`testing/cluster.zig:534`), and at the end of the test.
++- The snapshot contains the disk, so call `flush` also before the disk changes outside of a handler: when a write completes (`testing/storage.zig:625` `write_sectors_finish`; the change belongs to the event that the callback opens), before a crash decides about the writes in flight (`testing/cluster.zig:668`), and before a test damages a sector (`replica_test.zig:2683`).
++- Arguments that the code computes after the trigger point are added to the open event. This is the case only for the field `prepare` of a new prepare (2.1).
++- Some timers repeat an event although nothing has changed. The tracer leaves out an `OnJournalRepairTimeout`, `SendCommit`, `OnAbdicateTimeout`, `SendExitView`, `ResendJoinView` or `Advertise` if the same event (name, `msg`, `sent`) has left the same snapshot of this replica unchanged since the last change. The first one is always in the trace.
++
++**`partial`.** Some handlers end with `repair()` (7604). It removes dirty slots outside of the repaired range (8317). For a new primary it also replaces `view_headers` and queues the write of the superblock (7793-7798), but it enters the commit loop before that (7751). If another event begins inside such a handler, the snapshot may lack these changes, although the model has made them. For this the tracer keeps a depth counter for every replica. The snapshot contains `"partial": true` if the counter of its replica is above 0 at the moment of the `flush`. The trace spec then allows two differences, each of them only as long as the values are the same as in the last snapshot of the replica:
+ 
+-**`partial`.** Some handlers end with `repair()` (7604), which removes dirty slots outside of the repaired range (8317) and, for a new primary, updates `view_headers` and the superblock (7793-7798). If another event begins inside such a handler, the snapshot lacks these changes. For this the tracer keeps a depth counter for every replica. The snapshot contains `"partial": true` if the counter of its replica is above 0 at the moment of the `flush`. The trace spec then leaves out only these few details, and the next event compares them.
++- dirty slots outside of the repaired range that the model has removed already (`NotRemovedYet`);
++- `view_headers` together with `superblock_writes` of a new primary (`ViewUpdateMatches`).
++
++All other fields are compared, and the next event of the handler compares these too.
+ 
+ The following functions store the counter at their entry and restore it when they return (`defer`). They raise it by one at this point:
+ 
+@@ -86,8 +101,11 @@ Do not raise it anywhere else, because it weakens the validation.
+ | Client | its name from `config.clients`, never the 128-bit id |
+ | Release | 1 = release of the formatted cluster, 2 = the newer one, 0 = none |
+ | Checkpoint | `[op, view]` of `checkpoint.header`; the root checkpoint is `[0, 0]` |
++| Timestamp of a prepare, reading of a clock | 1000 for every whole millisecond plus the remaining nanoseconds. The simulated clocks run in whole milliseconds, and the code only adds single nanoseconds (one per event of a batch), so this keeps the order and every "+ 1". |
++| Vote | `{"from", "op", "log_view", "checkpoint_op", "commit_min", "headers": [...], "nack": [...], "present": [...]}` with the header fields of the same names and two bitsets as arrays of booleans. Element i belongs to header i of the body. |
++| View message | `{"from", "view", "op", "commit_max", "checkpoint", "release", "headers"}`; `checkpoint` and `release` = header and release of `view_message_checkpoint` (12119), `headers` = `view_message_headers` (12132) |
+ 
+-Do not write checksums, timestamps or 128-bit ids: TLC integers have 32 bits.
++Do not write checksums or 128-bit ids: TLC integers have 32 bits.
+ 
+ ### 1.4 State of a replica
+ 
+@@ -96,37 +114,53 @@ Do not write checksums, timestamps or 128-bit ids: TLC integers have 32 bits.
+ 
+ | JSON field | Implementation | TLA+ | Compared |
+ |---|---|---|---|
+-| `status` | `@tagName(status)`; `"down"` in `Crash`, in `Recover` and before the restart of an upgrade, see 3.4 | `m.status` | always |
+-| `partial` | depth counter, see 1.2 | (not compared) | - |
++| `status` | `@tagName(status)`; `"down"` in `Crash`, in `Recover`, before the restart of an upgrade (3.4), and if a sector of a stopped replica is damaged | `m.status` | always |
++| `partial` | depth counter, see 1.2 | (allows the differences described there) | - |
++| `clock_synchronized` | `clock.epoch.synchronized != null` | `env.synced[r]` | running |
+ | `view`, `log_view` | `view`, `log_view` | `m.view`, `m.logView` | up |
+ | `op`, `commit_min`, `commit_max` | same names | `m.op`, `m.commitMin`, `m.commitMax` | running |
+ | `headers` | `journal.headers[slot]`, per slot | `m.hdr` | up |
+ | `headers_redundant` | `journal.headers_redundant[slot]`, per slot | `m.red` | up |
+-| `dirty`, `faulty` | slots with `journal.dirty.bit(slot)`, `journal.faulty.bit(slot)` | `m.dirty`, `m.faulty` | up |
++| `dirty`, `faulty` | slots with `journal.dirty.bit(slot)`, `journal.faulty.bit(slot)` | `m.dirty`, `m.faulty` | up; `partial`: see 1.2 |
+ | `inhabited` | per slot: 0 if not `journal.prepare_inhabited[slot]`; 1 if `journal.prepare_checksums[slot]` is the checksum of `journal.headers[slot]`; 2 otherwise | `m.inh` | up |
+ | `prepare_writes` | prepares of the entries of `journal.writes` with `range.ring == .prepares` | `m.pw` | running |
+ | `header_writes` | the same with `range.ring == .headers`, also those that wait for the sector | `m.hq` | running |
+-| `commit_stage` | `@tagName(commit_stage)` | `m.cs` | running, not while `syncing` cancels |
+-| `commit_prepare` | header of `commit_prepare`, `[]` if null | `m.cop` | like `commit_stage` |
++| `commit_stage` | `@tagName(commit_stage)` | `m.cs` | running |
++| `commit_prepare` | header of `commit_prepare`, `[]` if null | `m.cop` | running |
+ | `join_view_quorum` | same name | `m.jvq` | running |
+-| `own_join_view` | `join_view_from_all_replicas[replica] != null` | `m.own # Nil` | running |
+-| `view_headers` | `{"command": "join_view" or "view", "headers": [...]}` from `view_headers.command` and `view_headers.array`, highest op first | `m.vh` | running, not if `partial` |
++| `own_join_view` | the vote in `join_view_from_all_replicas[replica]`, or `[]` | `m.own` | running |
++| `view_headers` | `{"command": "join_view" or "view", "headers": [...]}` from `view_headers.command` and `view_headers.array`, highest op first | `m.vh` | running; `partial`: see 1.2 |
+ | `pipeline` | prepares in `pipeline.queue.prepare_queue` or, for a cache, the non-null entries of `pipeline.cache.prepares`. The request queue is not part of the model. | `m.pipe` | running |
+ | `acks` | `[replica, op, view]` for every bit in `ok_from_all_replicas` of every prepare in the queue; `[]` for a cache | `m.oks` | running |
+ | `primary_abdicating` | same name | `m.abdicating` | running |
+ | `primary_abdicate_ticking` | `primary_abdicate_timeout.ticking` | `m.abdTimer` | running |
+-| `client_sessions` | for every present entry: `{"client", "session", "header", "slot", "body"}`; `header` = `[op, view]` of the reply, `slot` = index in `entries` + 1, `body` = `entry.header.size > @sizeOf(Header)` | `m.sess`; `body`: see 3.7 | running, if `state_machine_opened` |
++| `prepare_timestamp` | the larger one of `state_machine.prepare_timestamp` and `state_machine.commit_timestamp` | `m.pts` | running; for the time after a state sync see 3.11 |
++| `client_sessions` | for every present entry: `{"client", "session", "header", "slot", "body"}`; `header` = `[op, view]` of the reply, `slot` = index in `entries` + 1, `body` = `entry.header.size > @sizeOf(Header)` | `m.sess`; `body`: see 3.7 | running. Before `OpenGrid` there is either nothing or what `OpenGrid` will bring |
+ | `replies_faulty` | clients whose slot is set in `client_replies.faulty` | `m.replyFaulty` | like `client_sessions` |
+ | `reply_writes` | `{"client", "header", "trigger"}` for every entry of `client_replies.writes`; `trigger` = `"commit"` or `"repair"`. First the writes that are running, then those in `write_queue` in its order. (`writes` contains both, `write_queue` points into it.) | `m.replyWr` | running |
+ | `state_machine_opened` | same name | `m.opened` | running |
+ | `syncing` | `@tagName(syncing)` | `m.syncing` | running |
++| `sync_view` | the message `sync_view`, or `[]` | `m.syncMsg` | running |
+ | `sync_checkpoint` | checkpoint of the message `sync_view`; in the stage `updating_checkpoint` the one in `syncing`; otherwise `[]` | `m.syncMsg.ckpt` | running |
+ | `sync_tables` | `[min, max]` of `sync_tables_op_range`, or `[]` | `m.tables` | running |
++| `sync_tables_missing` | like `disk.tables_missing`, for the range in `sync_tables`. The two ranges differ after a second state sync, because the replica first completes the one of the first sync (10880-10891). Missing if there is no range, or if `disk.tables_missing` is missing. | `d.tmiss` in the range `m.tables` | if present |
+ | `release` | `release` | `m.rel` | running |
+ | `upgrade_release` | `upgrade_release`, 0 if null | `m.upgrade` | running |
+ | `upgrade_targets` | `{"replica", "checkpoint", "view", "release"}` for every entry that is not null; `release` = highest one in the list, or the own release if the list is empty | `m.targets` | running, only with `releases` = 2 |
+-| `superblock` | from `superblock.working`: `view`, `log_view`, `commit_max`, `sync_op_min`, `sync_op_max` of `vsr_state`; `headers` = `view_headers()`; `checkpoint` and `release` = `header` and `release` of `vsr_state.checkpoint` | `d.sb` | always, except in `Crash` |
+-| `superblock_writes` | callers of `superblock.queue_head` and `queue_tail`, in this order: `"view"` for `.view_change`, `"ckpt"` for `.checkpoint` | `m.sbq` | running, not if `partial` |
++| `superblock` | from `superblock.working`: `view`, `log_view`, `commit_max`, `sync_op_min`, `sync_op_max` of `vsr_state`; `headers` = `view_headers()`; `checkpoint` and `release` = `header` and `release` of `vsr_state.checkpoint`. Without a replica in the memory it is the superblock that `Quorums.working` (`superblock_quorums.zig`) chooses from the four copies on the disk. | `d.sb` | always |
++| `superblock_writes` | `superblock.queue_head` and `queue_tail`, in this order: the fields of `superblock` that the write will install, and `kind` = `"view"` for the caller `.view_change`, `"ckpt"` for `.checkpoint` | `m.sbq` | running; `partial`: see 1.2 |
++| `disk` | what a read of the data file would return now, see below | `d` | always |
++
++Fields of `disk`. The tracer reads the sectors from the simulated disk, with their faults, and applies the checks that the code applies when it reads them.
++
++| JSON field | Implementation | TLA+ | Compared |
++|---|---|---|---|
++| `headers` | ring of the redundant headers, per slot, through `header_ok` | `d.hdrs` | always |
++| `prepares` | ring of the prepares, per slot: header, body and padding are checked like in `recover_prepare_callback` | `d.prep` | always |
++| `replies` | `{"client", "slot", "header"}` for every slot of the client replies with a valid reply | `d.reply` | always |
++| `checkpoint_blocks` | whether all blocks are there that the checkpoint of the superblock consists of: free set, client sessions, manifest. Every block is checked like in `read_block_validate` (`grid.zig:1420`). | `d.blocksOk` | always; `true` needs `d.blocksOk` only if the state machine is open and no sync is running |
++| `checkpoint_sessions` | the client sessions in these blocks, with the same fields as `client_sessions` except `body`; `[]` if `checkpoint_blocks` is false | `d.sb.sess` | if `checkpoint_blocks` |
++| `tables_missing` | number of tables in the range `sync_op_min`..`sync_op_max` of the superblock (by `snapshot_min`, as in 10826) that are not complete on the disk. Only present if the manifest is in the memory: `state_machine_opened` and `syncing` = `idle`. | `d.tmiss` in this range | if present: both are 0 / empty, or both are not |
+ 
+ ### 1.5 State of a client (`client.zig`)
+ 
+@@ -145,11 +179,33 @@ Do not write checksums, timestamps or 128-bit ids: TLC integers have 32 bits.
+ | `op`, `view` | of the prepare that the event is about. In `OnCommit`, `OnView`, `SendExitView`, `JumpView`, `OnPing` and the client events `view` is the view in the header of the message. | `h` or `view` |
+ | `parent_view` | view of the prepare whose checksum is `header.parent`, see 3.6 | `cat[h].pv` |
+ | `commit` | `header.commit` | `cat[h].commit`, `commit` |
+-| `client`, `request`, `session`, `release` | fields of the request header | `client`, `req`, `ses`, `rel` |
++| `timestamp` | `header.timestamp` of a prepare | `cat[h].ts` |
++| `client`, `request`, `session`, `release` | fields of the request header (`release` of `OnView`: see below) | `client`, `req`, `ses`, `rel` |
+ | `operation` | `"register"` for `.register`, `"request"` for all others, also `.noop` | `kind` |
+-| `commit_max`, `checkpoint`, `headers` | of a view message: `header.commit_max`, `view_message_checkpoint` (12119), `view_message_headers` (12132) | `cmax`, `ckpt`, `hs` |
++| `commit_max`, `checkpoint`, `release`, `headers` | of a view message, see 1.3 | `cmax`, `ckpt`, `rel`, `hs` |
+ | `reason` | of an eviction: `"evict_no_session"` = `.no_session`, `"evict_session"` = `.session_too_low`, `"evict_release"` = `.client_release_too_high` | `reason` |
+ 
++### 1.7 Messages that are sent (`sent`)
++
++Recorded in `send_message_to_replica_base` (9197, before 9433) and `send_message_to_client_base` (9059, before 9137), where the message goes to the message bus, so after `view_durable_updating` has let it pass. The same message to several replicas is recorded once. Two messages of a replica to itself are recorded where they are put into the loopback queue (before 9425): the `prepare_ok` of a primary, and an exit_view for a view that is not durable yet. The latter goes to nobody else (9379), but it counts for the replica itself. The own join_view is not recorded, because `base.tla` keeps it in the state of the replica.
++
++| `command` | Other fields |
++|---|---|
++| `prepare` | `op`, `view` |
++| `prepare_ok` | `from`, `view`, `prepare` = `[op, view]` of the acknowledged prepare |
++| `commit` | `from`, `view`, `commit` |
++| `exit_view` | `from`, `view` |
++| `own_exit_view` | `from`, `view`: the vote for a view that is not durable, see above |
++| `join_view` | `view`, `vote` (1.3) |
++| `view` | `message` (1.3) |
++| `ping` | `from`, `view`, `checkpoint_op`, `release`. Only with `releases` = 2, because a ping carries nothing else for the model. |
++| `reply` | `client`, `request`, `op`, `view` |
++| `eviction` | `client`, `view`, `reason` |
++
++The trace spec compares in both directions: every recorded message is in `msgs` after the step, and the step adds no message to `msgs` that was not recorded. `AddedByModel` in `Trace.tla` has the three exceptions, which are abstractions of `base.tla`: requests (compared by `ClientSend`), and in `CommitExecute` the next heartbeat and the reply of a backup.
++
++Not recorded: requests of repairs and their answers (`get_headers`, `headers`, `get_prepare`, `get_reply`, `get_blocks`, `block`, `get_view`) and pongs. `base.tla` has no messages for them (see 2.4).
++
+ ---
+ 
+ ## Section 2: Action-to-Code Mapping
+@@ -161,22 +217,25 @@ The name of the event is the name of the action. If the column `msg` is empty, t
+ | Action | Code and trigger point | `msg` |
+ |---|---|---|
+ | `OnRequest(r, q)` | Four outcomes, see below | `client`, `request`, `session`, `view`, `operation`, `release`, `outcome`, and by outcome `prepare` or `reason` |
+-| `OnPulseTimeout(r)` | `primary_pipeline_prepare`, before 7338, if the operation is `.pulse`. Reached from `on_pulse_timeout` (3963) and `send_request_pulse_to_self` (4937). | `prepare` |
++| `OnPulseTimeout(r)` | `primary_pipeline_prepare`, before 7384, if the operation is `.pulse`. Reached from `on_pulse_timeout` (3963) and `send_request_pulse_to_self` (4937). `on_pulse_timeout` raises `prepare_timestamp` before, so call `flush` there (before 3982). | `prepare` |
++| `PulseDropped` (only in the trace spec) | `on_pulse_timeout` (3963), before 3982, if `view_durable_updating()`: the code raises `prepare_timestamp` but drops the pulse (3983) | `clock` |
+ | `PrepareUpgrade(r)` | the same place, if the operation is `.upgrade`. Reached from `on_upgrade_timeout` (3993) and `send_request_upgrade_to_self` (4964). | `prepare` |
+-| `OnPrepare(r, h)` | `on_prepare` (2017), inside `if (self.backup())`, before 2104 | `op`, `view`, `parent_view`, `commit` |
++| `OnPrepare(r, h)` | `on_prepare` (2017), inside `if (self.backup())`, before 2104 | `op`, `view`, `parent_view`, `commit`, `timestamp` |
+ | `OnPrepareOk(r, x)` | `on_prepare_ok` (2244), inside `if (!prepare.ok_from_all_replicas.is_set(...))`, before 2293 | `from`; `op`, `view` of the prepare |
+ | `ResendPrepareOk(r, h)` | `on_repair` (2455), before 2513: the prepare is there already | `op`, `view` |
+ | `OnCommit(r, x)` | `on_commit` (2396), before 2451, only if `header.commit > commit_max` | `from`, `view`, `commit` |
+ | `SendCommit(r)` | `send_commit` (11418), before 11446. Three callers: 1611, 3722, 5056. | `commit` = `commit_max` |
+ | `OnAbdicateTimeout(r)` | `on_primary_abdicate_timeout` (3702), before 3705 | |
++| `ClockSynced(r)` | `clock.zig:445` `synchronize`, before 499, if there was no agreement before | |
++| `ClockLost(r)` | `clock.zig:382` `tick`, before 392: the agreement has expired | |
+ 
+-`prepare` is `{"op", "view", "parent_view", "commit"}` of the new prepare. At the entry of `primary_pipeline_prepare` these are `op` + 1, `view`, the view of `journal.header_with_op(op)`, and `commit_max`.
++`prepare` is `{"op", "view", "parent_view", "commit", "timestamp", "clock", "batch"}` of the new prepare, read from its header after the checksum has been set (7468). `clock` is the reading of the clock that the timestamp comes from (`request.realtime`; for a pulse the raised `prepare_timestamp`; 0 for an upgrade, 1969), and `batch` the number of events that the state machine has added to the timestamp (7415). The trace spec takes `clock` and `batch` as inputs and compares `timestamp`.
+ 
+ Outcomes of `OnRequest`:
+ 
+ | `outcome` | Trigger point |
+ |---|---|
+-| `prepare` | `primary_pipeline_prepare`, before 7338, for every operation except `.pulse` and `.upgrade`. Two callers: 1996, and 4930 for a request that waited in the queue. A request that only enters the queue (1994) is no event. |
++| `prepare` | `primary_pipeline_prepare`, before 7384, for every operation except `.pulse` and `.upgrade`. Two callers: 1996, and 4930 for a request that waited in the queue. A request that only enters the queue (1994) is no event. |
+ | `no_clock` | `on_request` (1940), before 1978 |
+ | `evict` | before the call of `send_eviction_message_to_client` in 6353 (release too high), 6584 (session too low), 6679 (no session). The other calls (6338, 6367, 6384, 6403, 6428, 6603) are not modelled; a test must not provoke them. |
+ | `repeat` | before 6705 (reply without a body) and in the callback before 6761. `msg` has only `client`, `request` and `outcome`: the callback knows nothing but the header of the reply. |
+@@ -190,20 +249,23 @@ Notes:
+ 
+ | Action | Code and trigger point | `msg` |
+ |---|---|---|
+-| `WritePrepareDone(r, h)` | `journal.zig:1856` `write_prepare_header`, at the entry | `op`, `view` |
++| `WritePrepareDone(r, h)` | `journal.zig:1856` `write_prepare_header`, at the entry | `op`, `view`, `lost` = the storage has acknowledged this write and dropped its data. Only the storage knows this (`testing/storage.zig` `write_lost`). |
+ | `WriteHeaderDone(r, k)` | `journal.zig:1910` `write_prepare_on_write_header`, at the entry | `op`, `view` |
+ | `ReadPrepareFails(r, s)` | `journal.zig:922`, inside `if (slot_with_op_and_checksum(...))`, before `faulty.set`, only if the slot is not faulty yet | `op`, `view` |
+-| `RepairFromPipeline(r, h)` | `repair_prepare` (8371), before 8436 | `op`, `view` |
+-| `RecoverFix(r)` | `journal.zig:1657` `recover_fix_callback`, at the entry. `recover_fix` (1609) must store `fix_sector` for the event. | `sector` |
++| `RepairFromPipeline(r, h)` | `repair_prepare` (8371), before 8436, only if `journal.writing(header) == .none` (otherwise `write_prepare` ignores the prepare, 11270) | `op`, `view` |
++| `RecoverFix(r)` | `journal.zig:1657` `recover_fix_callback`, at the entry | `sector` |
++| `CorruptPrepare(r, s)` | `replica_test.zig:2674` `TestReplicas.corrupt`, before 2696, where the sector is marked as faulty. The replica may be running or stopped. | `slot` |
+ 
+ Both write callbacks are events in every case, also when the entry has changed during the write (`journal.zig:1862-1896`, `1914-1948`).
+ 
++`CorruptPrepare` and `CorruptReply` are faults that a test injects. They are events because the snapshot of the disk shows the damage at once, while the code notices it when it reads. The base actions also demand that another replica has an intact copy; this is an assumption for model checking, so the trace spec uses only the parts `DamagePrepare` and `DamageReply`.
++
+ ### 2.3 Superblock and commit
+ 
+ | Action | Code and trigger point | `msg` |
+ |---|---|---|
+ | `SuperblockDone(r)` | `superblock.zig:1312`, before `working.* = `, for the callers `.view_change` and `.checkpoint` | `kind`: `"view"` or `"ckpt"` |
+-| `CommitStart(r)` | before `commit_prepare` is set: 4630 (primary), 4670 (cache), 4731 (after reading), not while `syncing` is one of the `canceling` stages | `op`, `view` |
++| `CommitStart(r)` | before `commit_prepare` is set: 4630 (primary), 4670 (cache), 4731 (after reading), here only if `syncing` is `idle` | `op`, `view` |
+ | `CommitExecute(r)` | `commit_execute` (4920), at the entry | `op`, `view` |
+ | `CommitCheckpointDurable(r)` | `commit_checkpoint_durable` (4994), before 5000, after the two `return .ready` | |
+ | `CommitCompact(r)` | `commit_compact_callback` (4984), at the entry | |
+@@ -234,18 +296,25 @@ Notes:
+ 
+ | Action | Code and trigger point | `msg` |
+ |---|---|---|
+-| `SendExitView(r)` | `send_exit_view` (8822), before 8828 | `view` |
++| `SendExitView(r)` | `send_exit_view` (8822), before 8828. If the view is not durable yet, the vote goes only to the replica itself (`own_exit_view`, 1.7). | `view` |
+ | `OnExitViewQuorum(r)` | `on_exit_view` (2549), before 2590. Votes below the quorum are no events. | |
+ | `JumpView(r, view)` | `jump_view` (11125), before 11229. A jump to `.normal` only sends a get_view (11206) and is no event. | `view` of the message |
+ | `ResendJoinView(r)` | `on_join_view_message_timeout` (3759), before 3770 | |
+-| `OnJoinViewQuorum(r, V)` | `on_join_view` (2608), before 2689: both the decision to give way (2725) and the one to go on (2728) | `votes` |
+-| `PrimaryStartView(r)` | `primary_start_view_as_the_new_primary` (9902), before 9916 | |
++| `OnJoinViewQuorum(r, V)` | `on_join_view` (2608), before 2670: both the decision to give way (2725) and the one to go on (2728) | `votes` |
++| `PipelineRead` (only in the trace spec) | `repair_pipeline_read_callback` (8180), before 8266: the candidate has read one prepare above `commit_max` from its disk and puts it into the cache. The first half of `PrimaryStartView`. | `op`, `view` |
++| `PrimaryStartView(r)` | `primary_start_view_as_the_new_primary` (9902), before 9915 | |
+ | `OnGetView(p, r)` | `on_get_view` (3022), before 3035; `nid` is the primary | `from` |
+-| `OnView(r, v)` | `on_view` (2759), after the test for an old message (2800-2809), before 2811 | `from`, `view`, `op`, `commit_max`, `checkpoint`, `headers`, `nonce_matches` = (`header.nonce == random_nonce`) |
++| `OnView(r, v)` | `on_view` (2759), after the test for an old message (2800-2809), before 2811 | `from`, `view`, `op`, `commit_max`, `checkpoint`, `release`, `headers`, `nonce_matches`, `repair_advanced`, `grid_waits`, see below |
+ 
+-`votes` has one element for every message in `join_view_from_all_replicas`, with the header fields of the same names and two bitsets as arrays of booleans. Element i belongs to header i of the body:
++`votes` has one element for every message in `join_view_from_all_replicas` (1.3).
+ 
+-`{"from", "op", "log_view", "checkpoint_op", "commit_min", "headers": [...], "nack": [...], "present": [...]}`
++Three inputs of `OnView` that decide what the replica does with the message:
++
++| Field | Code | Use in the trace spec |
++|---|---|---|
++| `nonce_matches` | `header.nonce == random_nonce` | in `recovering_head`: the message answers a get_view of this process, or it needs one of the other two reasons of 2764 |
++| `repair_advanced` | `sync_wal_repair_progress.advanced or sync_wal_repair_progress.commit_min < commit_min` (8531-8532) | the log repair makes progress, so `repair_stuck` says no |
++| `grid_waits` | `!grid.read_global_queue.empty()` (8543) | a read waits for a block of another replica, so `repair_stuck` says yes. It also must not be set if the model misses no block. |
+ 
+ A vote is no event as long as `JVQuorum.quorum_headers` does not return `.complete_valid`.
+ 
+@@ -254,12 +323,16 @@ A vote is no event as long as `JVQuorum.quorum_headers` does not return `.comple
+ | Action | Code and trigger point | `msg` |
+ |---|---|---|
+ | `SyncCancelDone(r)` | `sync_cancel_grid_callback` (10484), before 10495 | |
+-| `OpenGrid(r)` | `state_machine_open_callback` (1019), before 1035 | `blocks_missing` = `grid.blocks_missing.enqueued_blocks_repair` |
+-| `BlocksWritten(r)` | `grid_repair_block_callback` (3572), at the entry, if `grid.blocks_missing.enqueued_blocks_repair` is 0. `grid.zig` has counted the block before it calls the callback. | |
+-| `SyncTablesDone(r)` | `sync_enqueue_tables` (10808), inside `if (self.grid_repair_tables.executing() == 0)`, before 10883 | |
++| `OpenGrid(r)` | `state_machine_open_callback` (1019), before 1035 | |
++| `BlocksWritten(r)` | `grid_repair_block_callback` (3572), before 3577, for every block of the free set, the client sessions or the manifest (the type in the header of the block). It is the base action if `disk.checkpoint_blocks` is true after it, and changes nothing otherwise. | |
++| `RepairTable(r, p, op)` | `sync_reclaim_tables` (10904), before 10908, for every table whose blocks have all been written (`table_blocks_written == table_blocks_total`) | |
++| `SyncTablesDone(r)` | `sync_enqueue_tables` (10808), inside `if (self.grid_repair_tables.executing() == 0)`, before 10874 | |
+ | `RepairReply(r, p)` | `on_reply` (2342), before 2389 | `client` |
+ | `ReadReplyFails(r, c)` | `on_get_reply_read_callback` (3264), before 3281, and `on_request_repeat_reply_callback` (6733), before 6745, each only if the slot is not faulty yet | `client` |
+-| `ReplyWriteDone(r, c)` | `client_replies.zig:431` `write_reply_callback`, at the entry | `client` |
++| `ReplyWriteDone(r, c)` | `client_replies.zig:431` `write_reply_callback`, before 437 | `client` |
++| `CorruptReply(r, c)` | `replica_test.zig:2674` `TestReplicas.corrupt`, before 2704, see 2.2 | `slot`, counted from 1 as in `client_sessions` |
++
++`base.tla` counts the ops whose tables are missing, the code the tables. `RepairTable` therefore does not name an op: the trace spec takes the lowest one, and the last table of a range must be the last op of this range (`MissingNow`, `TablesMatch`).
+ 
+ ### 2.7 Upgrades (only with `releases` = 2)
+ 
+@@ -274,9 +347,9 @@ A vote is no event as long as `JVQuorum.quorum_headers` does not return `.comple
+ 
+ | Action | Code and trigger point | `msg` |
+ |---|---|---|
+-| `Crash(r)` | `testing/cluster.zig:665` `replica_crash`, before 671, but not if `cluster.replica_upgrades[r]` is set (3.4). The snapshot contains only `status` = `"down"`. | |
++| `Crash(r)` | `testing/cluster.zig:665` `replica_crash`: `flush` before 668, and the event before 671, when `storage.reset()` has decided about the writes in flight. No event if `cluster.replica_upgrades[r]` is set (3.4). The snapshot contains `status` = `"down"`, `superblock` and `disk`, all read from the data file. | |
+ | `Restart(r)` | `journal.zig:1240` `recover_slots`, at the entry | `headers` = `headers_redundant`, `prepares` = `headers`, both per slot and through `header_ok`: at this point the two arrays hold the two rings as they were read |
+-| `Recover(r, p)` | `testing/cluster.zig:603` `tick_reformat`, before 611, when `reformat.format()` has returned. The snapshot contains only `status` = `"down"` and `superblock` (3.5). | |
++| `Recover(r, p)` | `testing/cluster.zig:603` `tick_reformat`, before 611, when `reformat.format()` has returned. The snapshot has the same fields as in `Crash` (3.5). | |
+ 
+ The first event of every replica is `Restart`, because the cluster formats and opens all data files when it is created. The tracer has to exist before `Cluster.init`.
+ 
+@@ -295,7 +368,11 @@ The view of a reply can be higher than that of its prepare, because the replica
+ 
+ These trigger points are also reached when nothing changes. The event is allowed then, and the trace spec checks that the base action would not have had an effect either.
+ 
+-`ResendPrepareOk`, `SendCommit`, `OnAbdicateTimeout`, `CommitIdle`, `OnJournalRepairTimeout`, `SendExitView`, `ResendJoinView`, `OnGetView`, `BlocksWritten`, `Advertise`, `OnPing`, `OnRequest` with the outcome `no_clock`, `ClientPing` with the outcome `evict` for a client that has been evicted already.
++`ResendPrepareOk`, `SendCommit`, `OnAbdicateTimeout`, `CommitIdle`, `OnJournalRepairTimeout`, `SendExitView`, `ResendJoinView`, `OnGetView`, `Advertise`, `OnPing`, `OnRequest` with the outcome `no_clock`, `ClientPing` with the outcome `evict` for a client that has been evicted already.
++
++Two more change nothing in `base.tla` because its units are larger: `BlocksWritten` if a block of the checkpoint is still missing, and `RepairTable` if there are more tables than ops. The snapshot of the disk decides which case it is.
++
++Trace coverage does not count an event that has changed nothing.
+ 
+ ### 2.11 Actions without a code counterpart
+ 
+@@ -304,23 +381,38 @@ They describe the environment or belong only to the model. Trace coverage does n
+ | Action | What it is | In a trace |
+ |---|---|---|
+ | `PrepareAnonymous` | an op without a client, keeps the state space small | does not occur |
+-| `CutLink`, `LoseWrite`, `LoseHeaderWrite`, `DiskHangs`, `PowerLoss`, `PowerBack` | faults of network, disk and power | do not occur. A message that is lost is never received, and a power loss is one `Crash` per replica. |
+-| `CorruptPrepare`, `CorruptReply` | a sector becomes unreadable | silent step before `ReadPrepareFails`, `ReadReplyFails` or a `Restart` that reads the damaged slot |
++| `CutLink`, `LoseHeaderWrite`, `PowerLoss`, `PowerBack` | faults of network, disk and power | do not occur. A message that is lost is never received, and a power loss is one `Crash` per replica. |
++| `LoseWrite` | a disk acknowledges a write and loses its data | `WritePrepareDone` with `lost` = true |
++| `DiskHangs` | a disk accepts writes and completes none | no event: the completions are missing |
++| `CorruptPrepare`, `CorruptReply` | a sector becomes unreadable | events of the test that injects the damage (2.2, 2.6) |
+ | `LoseDisk` | the data file is gone | silent step before `Recover` |
+-| `Tick`, `ClockJump`, `TransfersExpire` | time, wall clocks, timeouts of transfers | do not occur; timestamps are not compared |
+-| `ClockLost`, `ClockSynced` | `clock.zig` loses or finds an agreement | silent step before `OnRequest`, whose outcome shows it |
++| `Tick`, `ClockJump`, `TransfersExpire` | time, wall clocks, timeouts of transfers | do not occur; the readings of the clock are in `prepare.clock` |
+ | `InstallBinary`, `ClientUpgrade` | an operator installs a release | silent step before the event that shows the new release |
+-| `RepairTable` | one op whose tables are complete; the code counts tables | silent step before `SyncTablesDone` |
+-| `PulseStart`, `PulseOk`, `PulseCommit` | endless pulses for the liveness checks | do not occur |
++| `PulseStart`, `PulseOk`, `PulseCommit` | endless pulses for the liveness checks: a second abstraction of the code that `OnPulseTimeout`, `OnPrepareOk` and `CommitExecute` describe. Enabled only if `TrackTime` is FALSE, so never together with these. | do not occur |
++
++Three actions were in this list until Phase 2.5 and have a code counterpart after all:
++
++| Action | Counterpart |
++|---|---|
++| `ClockSynced`, `ClockLost` | `clock.zig` finds an agreement of the clocks and gives it up; both are state of the replica (`clock.epoch.synchronized`) |
++| `RepairTable` | `sync_reclaim_tables`: all blocks of a table have been written. The units differ, but the step is one of the code. |
+ 
+ ### 2.12 Variables and fields that exist only in the model
+ 
+ - `hist`: history for the invariants (executed, committed and acknowledged ops, sent votes, evictions).
+-- `env`: clocks, links, installed binaries, incarnations and other parts of the environment.
+-- `cat`: what the header of a prepare contains besides op and view. The events `OnRequest`, `OnPulseTimeout`, `PrepareUpgrade` and `OnPrepare` compare the view of the parent and the commit number. The timestamp is not compared.
+-- `rep[r].pts` (last prepare timestamp), `rep[r].pulse`, `rep[r].fix` (sectors that recovery still has to write; seen only through `dirty`), `rep[r].blocksWr`.
+-- `disk[r].hdrs` and `disk[r].prep` (contents of both rings): compared at every `Restart`. `disk[r].reply`, `blocksOk`, `prevOk` and `tmiss` are seen only through the events of repair and reading.
+-- `cli[c].got`, `cli[c].misled`.
++- `env`: links, incarnations, lost files, time and other parts of the environment. Two parts are compared: `env.synced` (`clock_synchronized`) and `env.bin` (`release` of `Advertise`).
++- `cli[c].got`, `cli[c].misled`; `inc` in a vote.
++- `sess` in a view message: the client sessions of its checkpoint. The real message has only the address and the checksum of the block that contains them. The sender and the receiver compare the contents (`checkpoint_sessions`).
++- `rep[r].pulse`: only used if `TrackTime` is FALSE.
++- `disk[r].prevOk`: whether the blocks of the previous checkpoint are still there. The superblock keeps only the id of the previous checkpoint, not the addresses of its blocks.
++
++Compared indirectly:
++
++- `rep[r].fix` (sectors that recovery still has to write): `dirty`, `faulty` and the sector in `RecoverFix`.
++- `rep[r].blocksWr`: `disk.checkpoint_blocks`.
++- `rep[r].hq[k][i].sec` (contents of the sector that a header write puts on the disk): `disk.headers` after the write.
++- The nonce of a view message is a random number: `nonce_matches` at the receiver.
++- `cat` (what the header of a prepare contains besides op and view): parent, commit number and timestamp in the events `OnRequest`, `OnPulseTimeout`, `PrepareUpgrade` and `OnPrepare`.
+ 
+ ---
+ 
+@@ -328,7 +420,7 @@ They describe the environment or belong only to the model. Trace coverage does n
+ 
+ ### 3.1 Tracer
+ 
+-A global tracer (one pending event, one output file, a depth counter for each replica) in a new file, for example `src/vsr/tla_trace.zig`, called behind a compile-time switch. The existing `event_callback` (613) is not enough: it has no trigger points inside of the handlers.
++A global tracer (one pending event, one output file, a depth counter for each replica) in the new file `src/vsr/tla_trace.zig`. It is compiled into test builds only and idle unless `TLA_TRACE` is set. The existing `event_callback` (613) is not enough: it has no trigger points inside of the handlers. No lock is needed, because the whole cluster runs in one thread.
+ 
+ The tracer needs access to the replica (`journal`, `superblock` and `client_replies` are fields of it, so `@fieldParentPtr` works from their files too), and to `cluster.replica_upgrades` (3.4).
+ 
+@@ -342,7 +434,7 @@ While `journal.status` is not `.recovered`, the entries of `journal.writes` belo
+ 
+ ### 3.4 Crash, restart and upgrade
+ 
+-- **Writes in flight.** A `Crash` event does not say what became of them. The trace spec finds out with the next `Restart` of the replica, which contains both rings and the superblock as they were read. A prepare that is unreadable then counts as torn. A reply or a repaired block that was being written counts as lost.
++- **Writes in flight.** The `Crash` event shows what became of them: its snapshot is taken after `storage.reset()` has kept, torn or dropped them (`OutcomeOf` in `Trace.tla`). `Restart` compares both rings once more, as `recover_slots` has read them.
+ - **`recovering`.** `Replica.open` runs to its end inside of one call (764), so `Restart` and `RecoverFix` are the only events with the status `recovering`. In this status only the journal fields, the views and the superblock are compared.
+ - **Upgrade.** `base.tla` stops the replica in the step `SuperblockDone` that installs a checkpoint of a new release. In the test cluster the callback of this superblock write calls `replica_release_execute_soon` (`testing/cluster.zig:770`), which resets the storage and sets `cluster.replica_upgrades[r]`. Directly after this step of the storage `Cluster.tick` closes the replica and opens it in the new release (`replica_release_execute`, 801, through `replica_crash`). The entry in `replica_upgrades` is cleared only at the end. From this follow two rules:
+   - `status` = `"down"` if `cluster.replica_upgrades[r]` is set and is not equal to `replica.release`. This is the old process. During `open` the two are equal, and `status` comes from the replica again.
+@@ -372,20 +464,54 @@ A trace with one of these situations is rejected although the code is right:
+ | Situation | Reason |
+ |---|---|
+ | A test changes the state of a replica from outside, such as the tests in `replica_test.zig` that assign `commit_stage` | no event explains the change |
+-| Faults in the header ring, the superblock or the grid (`faulty_wal_headers`, `faulty_superblock`, `faulty_grid` of the `storage_fault_atlas`) | not modelled. Faults in prepares and client replies are. |
++| Faults in the header ring, the superblock or the grid (`faulty_wal_headers`, `faulty_superblock`, `faulty_grid` of the `storage_fault_atlas`) | not modelled. Faults in prepares and client replies are. In the grid, the blocks of the checkpoint and the tables of a state sync matter (1.4). |
+ | One replica only, standbys, reconfiguration, AOF recovery | not modelled |
++| A damaged sector that becomes readable again without a write (`storage.faulty = false` in a test) | the model repairs a slot only by writing it |
++| A replica that cannot open its data file | there is no event for a start that fails |
+ | More sessions than `clients_max` while requests wait in the queue of the primary, or while replies are written | the model checks a request again when it leaves the queue, and it keeps the writes of a reply per client and not per slot |
+ | Evictions for other reasons than the three in 1.6 | not modelled |
++| A table of a later sync range that is completed by a waiting read, not by the repair of tables | the trace spec takes ops off the list of missing ones only in `RepairTable`, `CommitCompact` and `OpenGrid`. Has not occurred. |
+ 
+ Two more points are looser in the model than in the code and need no attention: a heartbeat that withdraws the own exit_view vote (2433) is not followed, so `base.tla` allows more view changes; and the sender of a repair message is not checked (2.4).
+ 
+ ### 3.9 Pulses
+ 
+-The state machine of the replica tests (`testing/state_machine.zig:160`) never needs a pulse. `OnPulseTimeout` can only be recorded with the accounting state machine, for example through `src/vopr.zig`.
++The state machine of the replica tests (`testing/state_machine.zig:160`) never needs a pulse. The scenarios `pulse_clock_ahead` and `pulse_keeps_primary` therefore run a cluster with the accounting state machine (`src/state_machine.zig`): transfers with a timeout that expire make `pulse_needed` true.
+ 
+ ### 3.10 What the trace spec does with the trace
+ 
+-- Every event has at most one successor state. If the validation fails, `l` in the last state is the number of the first event that no action explains.
+-- A silent step (2.11) is possible only directly before the event that needs it.
++- Every event has at most one successor state. If the validation fails, `l` in the last state is the number of the first event that no action explains. If an invariant is violated, it was the step of event `l` - 1.
++- A silent step is possible only directly before the event that needs it, or directly after `OpenGrid`, and only where the trace determines it:
++
++| Silent step | When | Why there is no event |
++|---|---|---|
++| `ClockLost` | before `Restart` of a replica whose clock was synchronized | the clock of a new process starts without an agreement (`clock.zig:231`) |
++| `LoseDisk` | before `Recover` | environment |
++| `InstallBinary`, `ClientUpgrade` | before the event that shows the new release | environment |
++| `RepairTable` | before `RepairTable` or `CommitCompact`, for the ops that are left in a range when its last table is complete | the code counts tables, not ops; a compaction replaces tables (3.11) |
++| `BlocksWritten`, `RepairTable` | after `OpenGrid`, if the disk has all blocks or all tables already | nothing is left to be written |
++
+ - `Trace.cfg` switches on all asynchronous parts of `base.tla` and replaces the operators in which `base.tla` joins a request with its answer. The reasons stand in `Trace.tla` above the replacements.
+ - 11 invariants are checked in every state of the trace. A violation of `CommittedOpSurvives` or `NoDivergentCommit` in an accepted prefix is a finding about the code, not a mistake of the trace.
++
++### 3.11 Where the code and `base.tla` differ
++
++Found while the first traces were validated. `base.tla` is unchanged. `Trace.tla` bridges each point exactly, with the operator in the last column; no comparison was loosened. Phase 3 has to decide which of them belong into `base.tla`.
++
++| Nr. | Code | `base.tla` | Bridge |
++|---|---|---|---|
++| 1 | `repair_stuck` (8520) says no while the log repair advances (8531-8532), and counts missing blocks only while a read waits for one (8543) | `RepairStuck` ignores the progress, and counts every missing table | `TraceRepairStuck`, with `repair_advanced` and `grid_waits` |
++| 2 | `send_prepare_ok` (8675) has no lower limit: a prepare at or below `commit_max` is acknowledged too, which a new primary may need | `ResendPrepareOk` only acknowledges above `commit_max` | `ResendCommitted` |
++| 3 | The candidate reads the prepares above `commit_max` one after the other into its cache (8180, 8198-8219, 8250-8262) | one step, `PrimaryStartView` | event `PipelineRead` |
++| 4 | When the trigger of a checkpoint is committed, the primary goes on at once with upgrades for the checkpoint after it (4961-4965, 4006-4014, 10978) | `PrepareUpgrade` waits until the checkpoint is done | `UpgradeGoesOn` |
++| 5 | `on_pulse_timeout` raises `prepare_timestamp` also if it drops the pulse, because the view is not durable yet (3981-3985) | no such step | event `PulseDropped` |
++| 6 | A state sync resets the state machine, with `prepare_timestamp` = `commit_timestamp` = 0 (10547) | `pts` keeps its value until the next op is executed | `TimeMatches` |
++| 7 | A state sync brings tables. One table can hold several ops, a compaction creates tables too, and it can replace the last missing one | `tmiss` is a set of ops | `TablesMatch`, `SilentRepairTable` |
++| 8 | The reply of an evicted session is overwritten by the next client that gets its slot, and the evicted client gets another slot if it registers again | one reply per client, no slots on the disk, so the old reply stays until the client gets a new one | `RepliesMatch` |
++| 9 | The next heartbeat with the new `commit_max` is sent by a timer (`SendCommit`); one backup, chosen by the op, sends the reply too (5390) | `Execute` adds the heartbeat to `msgs`, and every backup replies | `AddedByModel` |
++| 10 | A new primary acknowledges its pipeline to itself one prepare at a time (`send_prepare_oks_after_view_change`, 8775) | all acknowledgements in `PrimaryStartView` | `SentNext` |
++| 11 | The clock of a new process is not synchronized (`clock.zig:231`) | `Restart` leaves `env.synced` as it is | `SilentClock` |
++
++One property has the same problem. `CheckpointContentDurable` (`HoldsAllParts`) wants a stored reply for every session of the checkpoint, but a reply without a body is never written to the disk (3.7). For model checking this makes no difference, because `HasBody` is TRUE there. On a trace it reports replies that nobody misses, so it is not in `Trace.cfg`. It would have to ask only for the sessions whose reply has a body.
++
++The first two points of the table concern decisions of the protocol: with 1, `base.tla` starts more state syncs than the code, and with 2, the code can finish a view change in which `base.tla` waits for another acknowledgement. 9 allows more behaviors than the code. The others change the granularity or the bookkeeping.

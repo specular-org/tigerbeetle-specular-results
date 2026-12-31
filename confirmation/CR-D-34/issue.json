@@ -1,0 +1,50 @@
+{
+  "id": "CR-D-34",
+  "title": "tb_client_init aborts the host application when its IO thread cannot start, instead of returning TB_INIT_SYSTEM_RESOURCES",
+  "status": "REPRODUCED",
+  "source": "code-review",
+  "cause": "When std.Thread.spawn fails, `errdefer context.signal.deinit()` runs while the signal is still listening. Signal.deinit asserts that shutdown has completed, so the assertion fails and the process aborts before the mapped error is returned.",
+  "trigger": "An application calls tb_client_init while its process, user or container is at its thread limit, so pthread_create returns EAGAIN.",
+  "consequence": "The host process is killed by SIGABRT. The caller never receives TB_INIT_SYSTEM_RESOURCES and cannot handle the failure or retry.",
+  "sites": [
+    "src/clients/c/tb_client/context.zig:Context.init",
+    "src/clients/c/tb_client/signal.zig:Signal.deinit"
+  ],
+  "actions": [],
+  "invariants": [],
+  "premises": [
+    "The client library is built with assertions enabled (Debug or ReleaseSafe); published packages are ReleaseSafe.",
+    "Signal.init leaves the signal listening, and nothing stops it before the errdefer runs.",
+    "Thread creation can fail at tb_client_init because of ulimit -u, a pids cgroup limit or a system-wide limit; no caller checks for this first.",
+    "Reproduced on Linux x86_64. The cleanup code is shared with macOS and Windows but was not tested there."
+  ],
+  "dependencies": [
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/context.zig",
+      "start": "            log.debug(\"{}: init: initializing signal\", .{context.client_id});",
+      "end": "            client_out.magic_number = ClientInterface.beetle;"
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client/signal.zig",
+      "start": "    pub fn init(self: *Signal, io: *IO, on_signal_fn: *const fn (*Signal) void) !void {",
+      "end": "test \"signal\" {"
+    },
+    {
+      "root": "source",
+      "path": "src/clients/c/tb_client_exports.zig",
+      "start": "pub fn init_error_to_status(err: tb.InitError) tb_init_status {",
+      "end": "pub fn submit(tb_client: ?*tb_client_t, batch: *tb_batch_t) callconv(.c) tb_client_status {"
+    }
+  ],
+  "evidence": [
+    "confirmation/CR-D-34/investigation.md",
+    "confirmation/CR-D-34/repro-run.log",
+    "confirmation/CR-D-34/logs/debug-stack-trace.log",
+    "confirmation/CR-D-34/logs/release-bisect.log",
+    "confirmation/CR-D-34/fix.patch",
+    "repro/test_bugCR-D-34_thread_limit_aborts_client_init.sh",
+    "repro/test_bugCR-D-34_thread_limit_aborts_client_init.c"
+  ]
+}
